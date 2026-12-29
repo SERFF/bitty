@@ -68,7 +68,7 @@ const settingPwSpecial = document.getElementById('setting-pwspecial');
 const settingBwPath = document.getElementById('setting-bwpath');
 const settingServer = document.getElementById('setting-server');
 const settingServerHint = document.getElementById('setting-server-hint');
-const SERVER_HINT = 'Changing the server signs you out.';
+const SERVER_HINT = 'Press Enter to apply. Changing the server signs you out.';
 
 let previousState = State.LIST;
 let selectedSettingIndex = 0;
@@ -1034,7 +1034,11 @@ settingShortcut.addEventListener('keydown', (e) => {
 ].forEach((el) => el.addEventListener('change', saveSettings));
 
 let settingsInputTimer = null;
-settingServer.addEventListener('change', saveServerUrl);
+// Only on Enter: blur also happens when the window hides, and applying a
+// half-typed address would sign the user out.
+settingServer.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') saveServerUrl();
+});
 
 [settingPwLength, settingBwPath].forEach((el) => {
     el.addEventListener('input', () => {
