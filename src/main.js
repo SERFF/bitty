@@ -1,12 +1,14 @@
-const { app, BrowserWindow, globalShortcut, ipcMain, Tray, Menu, nativeImage, nativeTheme, screen, powerMonitor, shell } = require('electron');
+const { app, BrowserWindow, clipboard, dialog, globalShortcut, ipcMain, Tray, Menu, nativeImage, nativeTheme, screen, powerMonitor, shell } = require('electron');
+const fs = require('fs');
 const path = require('path');
 const { execFile } = require('child_process');
 const AutoLaunch = require('auto-launch');
 const bitwarden = require('./bitwarden');
 const settings = require('./settings');
 const vaultCache = require('./vaultCache');
+const totpScan = require('./totpScan');
 
-const ALLOWED_COPY_FIELDS = new Set(['username', 'password', 'uri', 'notes']);
+const ALLOWED_COPY_FIELDS = new Set(['username', 'password', 'totp', 'uri', 'notes']);
 
 const autoLauncher = new AutoLaunch({
     name: 'Bitty',
@@ -47,6 +49,7 @@ function restorePreviousApp() {
 }
 
 let forceQuit = false;
+let pickerOpen = false;
 
 function getWindowPosition(windowWidth, windowHeight) {
     const { width: screenWidth } = screen.getPrimaryDisplay().workAreaSize;
@@ -160,7 +163,7 @@ async function showWindow() {
 }
 
 function hideWindow() {
-    if (!mainWindow || !mainWindow.isVisible()) return;
+    if (!mainWindow || pickerOpen || !mainWindow.isVisible()) return;
     mainWindow.hide();
 
     if (settings.get('lockOnClose')) {
@@ -173,6 +176,32 @@ function hideWindow() {
             })
             .catch(() => { });
     }
+}
+
+// For pickers that need the screen: hides Bitty without locking the vault or
+// losing the item that is open.
+async function withWindowHidden(action) {
+    pickerOpen = true;
+    mainWindow.hide();
+    try {
+        return await action();
+    } finally {
+        pickerOpen = false;
+        resetAutoLockTimer();
+        mainWindow.show();
+        mainWindow.focus();
+    }
+}
+
+function getFreePath(dir, fileName) {
+    const safeName = path.basename(fileName || '').replace(/[\0-\x1f:]/g, '_').replace(/^\.+/, '') || 'attachment';
+    const { name, ext } = path.parse(safeName);
+
+    let candidate = path.join(dir, safeName);
+    for (let i = 1; fs.existsSync(candidate); i++) {
+        candidate = path.join(dir, `${name} (${i})${ext}`);
+    }
+    return candidate;
 }
 
 function dismissAndRestore() {
@@ -254,12 +283,14 @@ async function openSettings() {
 }
 
 let backgroundBusy = false;
+// The vault opens from the cache before the CLI is unlocked. Changes wait for this.
+let backgroundTask = Promise.resolve();
 
 function backgroundSync() {
     if (backgroundBusy) return;
     backgroundBusy = true;
 
-    (async () => {
+    backgroundTask = (async () => {
         try {
             await bitwarden.sync();
             bitwarden.clearCache();
@@ -280,7 +311,7 @@ function backgroundSync() {
 function backgroundUnlockAndSync(password) {
     backgroundBusy = true;
 
-    (async () => {
+    backgroundTask = (async () => {
         try {
             console.log('[Bitty] Background unlock starting...');
             await bitwarden.unlock(password);
@@ -314,7 +345,7 @@ function registerIpcHandlers() {
         try {
             if (typeof query !== 'string') return { success: false, error: 'Invalid query' };
             resetAutoLockTimer();
-            const items = bitwarden.searchItems(query);
+            const items = bitwarden.searchItems(query).map(bitwarden.toPublicItem);
             return { success: true, items };
         } catch (error) {
             return { success: false, error: error.message };
@@ -325,7 +356,7 @@ function registerIpcHandlers() {
         try {
             if (typeof id !== 'string') return { success: false, error: 'Invalid id' };
             resetAutoLockTimer();
-            const item = bitwarden.getItemById(id);
+            const item = bitwarden.toPublicItem(bitwarden.getItemById(id));
             return { success: true, item };
         } catch (error) {
             return { success: false, error: error.message };
@@ -343,6 +374,86 @@ function registerIpcHandlers() {
             }
             return { success: copied };
         } catch (error) {
+            return { success: false, error: error.message };
+        }
+    });
+
+    // Runs every few seconds while a code is on screen, so it must not count as
+    // activity for the auto-lock.
+    ipcMain.handle('vault:totp', (_event, id) => {
+        if (typeof id !== 'string') return { success: false, error: 'Invalid id' };
+        const pending = bitwarden.getPendingTotp(id);
+        const totp = pending || bitwarden.getTotp(id);
+        return totp ? { success: true, ...totp } : { success: false };
+    });
+
+    ipcMain.handle('vault:scanTotp', async (_event, id, skipClipboard) => {
+        try {
+            if (typeof id !== 'string') return { success: false, error: 'Invalid id' };
+            resetAutoLockTimer();
+            let secret = skipClipboard === true ? null : await totpScan.readClipboard();
+            const fromClipboard = Boolean(secret);
+
+            if (!secret) secret = await withWindowHidden(() => totpScan.readScreen());
+            if (!secret) return { success: false, cancelled: true };
+
+            return { success: true, fromClipboard, ...bitwarden.previewTotp(id, secret) };
+        } catch (error) {
+            return { success: false, error: error.message };
+        }
+    });
+
+    ipcMain.handle('vault:saveTotp', async (_event, id, clearClipboard) => {
+        try {
+            if (typeof id !== 'string') return { success: false, error: 'Invalid id' };
+            resetAutoLockTimer();
+            await backgroundTask;
+            await bitwarden.savePendingTotp(id);
+            if (clearClipboard === true) clipboard.clear();
+            return { success: true };
+        } catch (error) {
+            console.error('[Bitty] Saving the 2FA code failed:', error.message);
+            return { success: false, error: error.message };
+        }
+    });
+
+    ipcMain.handle('vault:cancelTotp', () => {
+        bitwarden.cancelTotp();
+    });
+
+    ipcMain.handle('vault:downloadAttachment', async (_event, id, attachmentId) => {
+        try {
+            const attachment = bitwarden.getItemById(id)?.attachments?.find((a) => a.id === attachmentId);
+            if (!attachment) return { success: false, error: 'Attachment not found' };
+            resetAutoLockTimer();
+            await backgroundTask;
+
+            const target = getFreePath(app.getPath('downloads'), attachment.fileName);
+            await bitwarden.downloadAttachment(id, attachmentId, target);
+            shell.showItemInFolder(target);
+            return { success: true, fileName: path.basename(target) };
+        } catch (error) {
+            console.error('[Bitty] Attachment download failed:', error.message);
+            return { success: false, error: error.message };
+        }
+    });
+
+    ipcMain.handle('vault:addAttachment', async (_event, id) => {
+        try {
+            if (typeof id !== 'string') return { success: false, error: 'Invalid id' };
+            resetAutoLockTimer();
+
+            const { canceled, filePaths } = await withWindowHidden(() => {
+                app.focus({ steal: true });
+                return dialog.showOpenDialog({ buttonLabel: 'Attach', properties: ['openFile'] });
+            });
+            if (canceled || filePaths.length === 0) return { success: false, cancelled: true };
+
+            await backgroundTask;
+            await bitwarden.addAttachment(id, filePaths[0]);
+            return { success: true, fileName: path.basename(filePaths[0]) };
+        } catch (error) {
+            console.error('[Bitty] Adding the attachment failed:', error.message);
             return { success: false, error: error.message };
         }
     });
