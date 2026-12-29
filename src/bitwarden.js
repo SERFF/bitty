@@ -121,7 +121,38 @@ async function getStatus() {
   }
 }
 
-function login(email, password) {
+async function setServer(url) {
+  await runBw(['config', 'server', url || 'https://bitwarden.com']);
+}
+
+async function changeServer(url) {
+  killPendingLogin();
+  await logout();
+  await setServer(url);
+}
+
+// An empty setting leaves the CLI alone, so a server that was configured
+// with `bw config server` outside Bitty keeps working.
+async function ensureServer() {
+  const wanted = settings.get('serverUrl');
+  if (!wanted) return;
+
+  const { serverUrl } = await getStatus();
+  if (normalizeUrl(serverUrl) !== normalizeUrl(wanted)) {
+    await setServer(wanted);
+  }
+}
+
+function normalizeUrl(url) {
+  return (url || 'https://bitwarden.com').replace(/\/+$/, '').toLowerCase();
+}
+
+async function login(email, password) {
+  await ensureServer();
+  return startLogin(email, password);
+}
+
+function startLogin(email, password) {
   return new Promise((resolve, reject) => {
     killPendingLogin();
 
@@ -307,8 +338,10 @@ function loadCachedItems(password) {
 }
 
 function searchItems(query) {
+  const limit = settings.get('resultsPerPage');
+
   if (!query) {
-    return cachedItems.slice(0, 50);
+    return cachedItems.slice(0, limit);
   }
 
   const terms = query.toLowerCase().split(/\s+/);
@@ -318,7 +351,7 @@ function searchItems(query) {
       const haystack = `${item.name} ${item.username} ${item.uri}`.toLowerCase();
       return terms.every((term) => haystack.includes(term));
     })
-    .slice(0, 50);
+    .slice(0, limit);
 }
 
 function getItemById(id) {
@@ -399,6 +432,7 @@ function setCachedItems(items) {
 module.exports = {
   getStatus,
   login,
+  changeServer,
   submitCode,
   unlock,
   lock,

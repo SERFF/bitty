@@ -1006,3 +1006,86 @@ kbd {
 .settings-toggle input:focus-visible+.settings-toggle-track {
   box-shadow: 0 0 0 2px rgba(10, 132, 255, 0.3);
 }
+
+.settings-hint {
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.settings-hint.error {
+  color: var(--danger);
+}
+
+/* Follows the theme setting: main sets nativeTheme.themeSource. */
+@media (prefers-color-scheme: light) {
+  :root {
+    --bg-primary: rgba(246, 246, 248, 0.9);
+    --bg-secondary: rgba(255, 255, 255, 0.75);
+    --bg-tertiary: rgba(229, 229, 234, 0.6);
+    --bg-elevated: rgba(255, 255, 255, 0.85);
+    --bg-hover: rgba(0, 0, 0, 0.045);
+    --bg-active: rgba(0, 122, 255, 0.16);
+    --bg-field: rgba(118, 118, 128, 0.14);
+    --border: rgba(0, 0, 0, 0.08);
+    --border-strong: rgba(0, 0, 0, 0.14);
+    --separator: rgba(0, 0, 0, 0.1);
+    --text-primary: rgba(0, 0, 0, 0.88);
+    --text-secondary: rgba(0, 0, 0, 0.6);
+    --text-tertiary: rgba(0, 0, 0, 0.45);
+    --accent: #0071E3;
+    --accent-hover: #0077ED;
+    --accent-soft: rgba(0, 122, 255, 0.12);
+    --danger: #D70015;
+    --success: #248A3D;
+    --warning: #B25000;
+  }
+
+  #app {
+    border-color: rgba(0, 0, 0, 0.14);
+    box-shadow:
+      0 24px 80px rgba(0, 0, 0, 0.25),
+      0 8px 24px rgba(0, 0, 0, 0.12),
+      inset 0 0.5px 0 rgba(255, 255, 255, 0.6);
+  }
+
+  .unlock-input:focus,
+  .form-input:focus {
+    background: rgba(118, 118, 128, 0.08);
+  }
+
+  .spinner {
+    border-color: rgba(0, 0, 0, 0.12);
+    border-top-color: var(--accent);
+  }
+
+  .detail-panel {
+    background: rgba(255, 255, 255, 0.55);
+  }
+
+  .status-bar {
+    background: rgba(235, 235, 240, 0.7);
+  }
+
+  kbd,
+  .empty-icon,
+  .settings-icon {
+    background: rgba(0, 0, 0, 0.05);
+    border-color: rgba(0, 0, 0, 0.12);
+  }
+
+  .list-panel::-webkit-scrollbar-thumb,
+  .detail-panel::-webkit-scrollbar-thumb,
+  .settings-body::-webkit-scrollbar-thumb {
+    background: rgba(0, 0, 0, 0.18);
+  }
+
+  .copied-toast {
+    background: rgba(255, 255, 255, 0.95);
+    border-color: rgba(0, 0, 0, 0.1);
+    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.15);
+  }
+
+  .settings-select option {
+    background: #ffffff;
+  }
+}

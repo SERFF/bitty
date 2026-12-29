@@ -1,4 +1,4 @@
-const { app, BrowserWindow, globalShortcut, ipcMain, Tray, Menu, nativeImage, screen, powerMonitor, shell } = require('electron');
+const { app, BrowserWindow, globalShortcut, ipcMain, Tray, Menu, nativeImage, nativeTheme, screen, powerMonitor, shell } = require('electron');
 const path = require('path');
 const { execFile } = require('child_process');
 const AutoLaunch = require('auto-launch');
@@ -527,7 +527,12 @@ function registerIpcHandlers() {
 
     ipcMain.handle('settings:save', async (_event, newSettings) => {
         const previous = settings.getAll();
-        const saved = settings.save(newSettings);
+        const serverUrlValid = settings.isValidValue('serverUrl', newSettings?.serverUrl);
+        const saved = settings.save(
+            serverUrlValid ? newSettings : { ...newSettings, serverUrl: previous.serverUrl }
+        );
+
+        nativeTheme.themeSource = saved.theme;
 
         if (previous.globalShortcut !== saved.globalShortcut) {
             registerShortcut();
@@ -554,6 +559,16 @@ function registerIpcHandlers() {
         }
 
         await updateTrayMenu();
+
+        if (previous.serverUrl !== saved.serverUrl) {
+            try {
+                await bitwarden.changeServer(saved.serverUrl);
+            } catch (error) {
+                console.error('[Bitty] Changing the server failed:', error.message);
+            }
+            mainWindow?.webContents.send('window:show');
+        }
+
         return saved;
     });
 }
@@ -562,6 +577,7 @@ app.dock?.hide();
 
 app.whenReady().then(() => {
     Menu.setApplicationMenu(null);
+    nativeTheme.themeSource = settings.get('theme');
     createWindow();
     createTray();
     registerShortcut();
