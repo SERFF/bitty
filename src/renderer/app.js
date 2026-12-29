@@ -76,6 +76,7 @@ let selectedSettingIndex = 0;
 const FIELDS = [
     { key: 'username', label: 'Username' },
     { key: 'password', label: 'Password', masked: true },
+    { key: 'totp', label: '2FA code' },
     { key: 'uri', label: 'URL' },
     { key: 'notes', label: 'Notes' },
 ];
@@ -127,6 +128,7 @@ function switchState(newState, options = {}) {
     }
 
     if (newState === State.UNLOCK) {
+        pendingTotp = null;
         if (stateChanged) {
             passwordInput.value = '';
             codeInput.value = '';
@@ -179,13 +181,97 @@ function updateSelection() {
         children[i].classList.toggle('selected', i === selectedIndex);
     }
     scrollToSelected();
+    refreshTotp();
 }
 
+// The code on screen: of the selected row in the list, or of the open item.
+let shownTotp = null;
+let totpRequest = 0;
+let pendingTotp = null;
+let skipClipboard = false;
+let busy = null;
+
+function getTotpItem() {
+    if (currentState === State.DETAIL) return currentItem;
+    if (currentState === State.LIST) return items[selectedIndex] || null;
+    return null;
+}
+
+function formatCode(code) {
+    const half = Math.ceil(code.length / 2);
+    return `${code.slice(0, half)} ${code.slice(half)}`;
+}
+
+async function refreshTotp() {
+    const request = ++totpRequest;
+    const item = getTotpItem();
+
+    if (!item || !(item.hasTotp || pendingTotp?.id === item.id)) {
+        shownTotp = null;
+        paintTotp();
+        return;
+    }
+
+    if (shownTotp?.id !== item.id) {
+        shownTotp = null;
+        paintTotp();
+    }
+
+    const result = await window.bitty.getTotp(item.id);
+    if (request !== totpRequest) return;
+
+    shownTotp = result.success ? { id: item.id, ...result } : null;
+    paintTotp();
+}
+
+function createTotpElement(id) {
+    const el = document.createElement('span');
+    el.className = 'totp';
+    el.dataset.itemId = id;
+
+    const code = document.createElement('span');
+    code.className = 'totp-code';
+    const ring = document.createElement('span');
+    ring.className = 'totp-ring';
+    const seconds = document.createElement('span');
+    seconds.className = 'totp-seconds';
+
+    el.append(code, ring, seconds);
+    return el;
+}
+
+function paintTotp() {
+    document.querySelectorAll('.totp').forEach((el) => {
+        const visible = shownTotp !== null && el.dataset.itemId === shownTotp.id;
+        el.classList.toggle('live', visible);
+        if (!visible) return;
+
+        const left = Math.max(0, shownTotp.expiresAt - Date.now()) / 1000;
+        el.querySelector('.totp-code').textContent = formatCode(shownTotp.code);
+        el.querySelector('.totp-seconds').textContent = `${Math.ceil(left)}s`;
+        el.querySelector('.totp-ring').style.setProperty('--left', left / shownTotp.period);
+        el.classList.toggle('expiring', left <= 5);
+    });
+}
+
+setInterval(() => {
+    if (document.hidden || !shownTotp) return;
+    if (Date.now() >= shownTotp.expiresAt) {
+        refreshTotp();
+    } else {
+        paintTotp();
+    }
+}, 1000);
+
+document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) refreshTotp();
+});
+
 function renderResults(selectionOnly = false) {
-    const currentIds = items.map((item) => item.id);
+    const currentIds = items.map((item) => `${item.id}:${item.hasTotp}`);
     const isSameList = selectionOnly ||
         (currentIds.length === renderedItemIds.length &&
-            currentIds.every((id, i) => id === renderedItemIds[i]));
+            currentIds.every((key, i) => key === renderedItemIds[i]));
 
     if (isSameList && resultsList.children.length > 0) {
         updateSelection();
@@ -234,17 +320,34 @@ function renderResults(selectionOnly = false) {
 
         el.appendChild(monogram);
         el.appendChild(textWrap);
+
+        if (item.hasTotp) {
+            const badge = document.createElement('span');
+            badge.className = 'totp-badge';
+            badge.textContent = '2FA';
+
+            const totp = createTotpElement(item.id);
+            totp.title = 'Copy 2FA code';
+            totp.addEventListener('click', (e) => {
+                e.stopPropagation();
+                copyField(item.id, 'totp');
+            });
+            el.append(badge, totp);
+        }
+
         el.appendChild(chevron);
 
         el.addEventListener('click', () => {
             selectedIndex = index;
             updateSelection();
-            openDetail(item);
+            // The list is not rebuilt after a sync, so `item` can be outdated.
+            openDetail(items[index]);
         });
         resultsList.appendChild(el);
     });
 
     scrollToSelected();
+    refreshTotp();
 }
 
 function scrollToSelected() {
@@ -255,66 +358,245 @@ function scrollToSelected() {
 }
 
 function openDetail(item) {
+    discardPendingTotp();
     currentItem = item;
     selectedFieldIndex = 0;
     passwordRevealed = false;
     detailTitle.textContent = item.name;
-    renderDetailFields(item);
     switchState(State.DETAIL);
+    renderDetailFields(item);
+}
+
+// Every row of the detail panel, in the order the arrow keys walk them.
+function getDetailRows(item) {
+    if (!item) return [];
+
+    const rows = FIELDS
+        .filter((field) => (field.key === 'totp' ? item.hasTotp : item[field.key]))
+        .map((field) => ({ ...field, type: 'field' }));
+
+    if (pendingTotp?.id === item.id) {
+        rows.push({ type: 'pendingTotp', label: 'New 2FA code' });
+    } else if (!item.hasTotp) {
+        rows.push({ type: 'addTotp', label: '2FA', text: 'Add 2FA code…' });
+    }
+
+    (item.attachments || []).forEach((attachment) => {
+        rows.push({ type: 'attachment', label: 'Attachment', attachment });
+    });
+    rows.push({ type: 'addAttachment', label: 'Attachment', text: 'Add attachment…' });
+
+    return rows;
+}
+
+function getRowHint(row, item) {
+    if (row.type !== 'field' && busy?.id === item.id) return busy.message;
+    if (row.masked) return passwordRevealed ? '␣ hide' : '␣ reveal';
+    if (row.type === 'pendingTotp') return '↵ save · esc cancel';
+    if (row.type === 'addTotp') return '↵ scan QR code';
+    if (row.type === 'attachment') return '↵ save to Downloads';
+    if (row.type === 'addAttachment') return '↵ choose file';
+    if (row.key === 'totp') return '⌃T copy';
+    return '';
+}
+
+function createRowValue(item, row) {
+    const valueDiv = document.createElement('div');
+    valueDiv.className = 'field-value';
+
+    if (row.key === 'totp' || row.type === 'pendingTotp') {
+        valueDiv.appendChild(createTotpElement(item.id));
+    } else if (row.type === 'attachment') {
+        const { fileName, sizeName } = row.attachment;
+        valueDiv.textContent = sizeName ? `${fileName} (${sizeName})` : fileName;
+        valueDiv.title = fileName;
+    } else if (row.text) {
+        valueDiv.classList.add('action');
+        valueDiv.textContent = row.text;
+    } else if (row.masked && !passwordRevealed) {
+        valueDiv.classList.add('masked');
+        valueDiv.textContent = '\u2022'.repeat(8);
+    } else {
+        valueDiv.textContent = item[row.key];
+    }
+
+    return valueDiv;
 }
 
 function renderDetailFields(item) {
+    const rows = getDetailRows(item);
+    selectedFieldIndex = Math.min(selectedFieldIndex, rows.length - 1);
     detailFields.innerHTML = '';
 
-    const availableFields = FIELDS.filter((f) => item[f.key]);
-
-    availableFields.forEach((field, index) => {
+    rows.forEach((row, index) => {
+        const selected = index === selectedFieldIndex;
         const el = document.createElement('div');
-        el.className = `detail-field${index === selectedFieldIndex ? ' selected' : ''}`;
-
-        const isMasked = field.masked && !passwordRevealed;
-        const displayValue = isMasked ? '\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022' : item[field.key];
+        el.className = `detail-field${selected ? ' selected' : ''}`;
 
         const labelDiv = document.createElement('div');
         labelDiv.className = 'field-label';
-        labelDiv.textContent = field.label;
+        labelDiv.textContent = row.label;
 
-        if (field.masked && index === selectedFieldIndex) {
+        const hintText = selected ? getRowHint(row, item) : '';
+        if (hintText) {
             const hint = document.createElement('span');
             hint.className = 'reveal-hint';
-            hint.textContent = passwordRevealed ? '\u2334 hide' : '\u2334 reveal';
+            hint.textContent = hintText;
             labelDiv.appendChild(hint);
         }
 
-        const valueDiv = document.createElement('div');
-        valueDiv.className = `field-value${isMasked ? ' masked' : ''}`;
-        valueDiv.textContent = displayValue;
-
-        el.appendChild(labelDiv);
-        el.appendChild(valueDiv);
-
+        el.append(labelDiv, createRowValue(item, row));
         el.addEventListener('click', () => {
-            if (field.key === 'uri') {
-                openUrl(item[field.key]);
-            } else {
-                copyField(item.id, field.key);
-            }
+            selectedFieldIndex = index;
+            renderDetailFields(item);
+            activateRow(row);
         });
 
         detailFields.appendChild(el);
     });
+
+    detailFields.children[selectedFieldIndex]?.scrollIntoView({ block: 'nearest' });
+    refreshTotp();
 }
 
-function getAvailableFields() {
-    if (!currentItem) return [];
-    return FIELDS.filter((f) => currentItem[f.key]);
+function selectRow(predicate) {
+    const index = getDetailRows(currentItem).findIndex(predicate);
+    if (index >= 0) selectedFieldIndex = index;
+    renderDetailFields(currentItem);
+}
+
+function activateRow(row) {
+    if (!currentItem || (busy && row.type !== 'field')) return;
+
+    if (row.type === 'addTotp') return scanTotp();
+    if (row.type === 'pendingTotp') return savePendingTotp();
+    if (row.type === 'attachment') return downloadAttachment(row.attachment);
+    if (row.type === 'addAttachment') return addAttachment();
+    if (row.key === 'uri') return openUrl(currentItem.uri);
+    return copyField(currentItem.id, row.key);
 }
 
 async function copyField(id, fieldKey) {
     const result = await window.bitty.copyField(id, fieldKey);
     if (!result.success) return;
 
-    showToast(`Copied ${fieldKey}`);
+    showToast(fieldKey === 'totp' ? 'Copied 2FA code' : `Copied ${fieldKey}`);
+
+    // A login form asks for the 2FA code right after the password, so have it
+    // selected when Bitty opens again.
+    if (fieldKey === 'password' && currentState === State.DETAIL && currentItem?.id === id && currentItem.hasTotp) {
+        passwordRevealed = false;
+        selectRow((row) => row.key === 'totp');
+    }
+}
+
+function handleTotpShortcut() {
+    const item = getTotpItem();
+    if (!item) return;
+
+    if (item.hasTotp) {
+        copyField(item.id, 'totp');
+        return;
+    }
+
+    if (currentState === State.LIST) openDetail(item);
+    if (pendingTotp || busy) return;
+    selectRow((row) => row.type === 'addTotp');
+    scanTotp();
+}
+
+// Runs one slow action for the open item and shows its progress in the row.
+async function runBusy(message, action) {
+    const { id } = currentItem;
+    busy = { id, message };
+    document.querySelector('.copied-toast')?.remove();
+    renderDetailFields(currentItem);
+
+    let result;
+    try {
+        result = await action(id);
+    } catch (error) {
+        result = { success: false, error: error.message };
+    }
+
+    busy = null;
+    if (!result.success && !result.cancelled) showToast(result.error || 'Something went wrong', true);
+    if (currentState === State.DETAIL && currentItem) renderDetailFields(currentItem);
+
+    // Locked, or moved on to something else, while this was running.
+    return { ...result, current: currentState === State.DETAIL && currentItem?.id === id };
+}
+
+async function scanTotp() {
+    const result = await runBusy('looking…', (id) => window.bitty.scanTotp(id, skipClipboard));
+    skipClipboard = false;
+    if (!result.success) return;
+
+    if (!result.current) {
+        window.bitty.cancelTotp();
+        return;
+    }
+
+    pendingTotp = { id: currentItem.id, fromClipboard: result.fromClipboard };
+    selectRow((row) => row.type === 'pendingTotp');
+}
+
+async function savePendingTotp() {
+    const { fromClipboard } = pendingTotp;
+    const result = await runBusy('saving…', (id) => window.bitty.saveTotp(id, fromClipboard));
+    if (!result.success) return;
+
+    pendingTotp = null;
+    showToast('2FA code saved');
+    await reloadItems();
+    if (result.current) selectRow((row) => row.key === 'totp');
+}
+
+function discardPendingTotp() {
+    if (!pendingTotp) return;
+    // The clipboard held something else, so go to the screen next time.
+    skipClipboard = pendingTotp.fromClipboard;
+    pendingTotp = null;
+    window.bitty.cancelTotp();
+}
+
+async function downloadAttachment(attachment) {
+    const result = await runBusy('downloading…', (id) => window.bitty.downloadAttachment(id, attachment.id));
+    if (result.success) showToast(`Saved ${result.fileName}`);
+}
+
+async function addAttachment() {
+    const result = await runBusy('uploading…', (id) => window.bitty.addAttachment(id));
+    if (!result.success) return;
+
+    showToast(`Added ${result.fileName}`);
+    await reloadItems();
+}
+
+// Fetches the list again without moving the selection or closing the open item.
+async function reloadItems() {
+    const selectedId = items[selectedIndex]?.id;
+    await performSearch(searchInput.value);
+
+    const index = items.findIndex((item) => item.id === selectedId);
+    if (index > 0) {
+        selectedIndex = index;
+        updateSelection();
+    }
+
+    if (currentState !== State.DETAIL || !currentItem) return;
+
+    const { item } = await window.bitty.getItemDetails(currentItem.id);
+    if (currentState !== State.DETAIL) return;
+
+    if (item) {
+        currentItem = item;
+        detailTitle.textContent = item.name;
+        renderDetailFields(item);
+    } else {
+        switchState(State.LIST);
+        renderResults();
+    }
 }
 
 async function openUrl(url) {
@@ -322,12 +604,12 @@ async function openUrl(url) {
     await window.bitty.openUrl(url);
 }
 
-function showToast(message) {
+function showToast(message, isError = false) {
     const existing = document.querySelector('.copied-toast');
     if (existing) existing.remove();
 
     const toast = document.createElement('div');
-    toast.className = 'copied-toast';
+    toast.className = `copied-toast${isError ? ' error' : ''}`;
 
     const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
     svg.setAttribute('viewBox', '0 0 24 24');
@@ -340,11 +622,11 @@ function showToast(message) {
     polyline.setAttribute('points', '20 6 9 17 4 12');
     svg.appendChild(polyline);
 
-    toast.appendChild(svg);
+    if (!isError) toast.appendChild(svg);
     toast.appendChild(document.createTextNode(message));
     document.body.appendChild(toast);
 
-    setTimeout(() => toast.remove(), 1200);
+    setTimeout(() => toast.remove(), isError ? 6000 : 1200);
 }
 
 function escapeHtml(text) {
@@ -526,6 +808,11 @@ document.addEventListener('keydown', (e) => {
 
     if (e.key === 'Escape') {
         if (currentState === State.DETAIL) {
+            if (pendingTotp) {
+                discardPendingTotp();
+                selectRow((row) => row.type === 'addTotp');
+                return;
+            }
             switchState(State.LIST);
             renderResults();
             return;
@@ -555,6 +842,12 @@ document.addEventListener('keydown', (e) => {
 
     if (currentState === State.SETTINGS) {
         handleSettingsKeyboard(e);
+        return;
+    }
+
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 't') {
+        e.preventDefault();
+        handleTotpShortcut();
         return;
     }
 
@@ -689,7 +982,7 @@ function handleListKeyboard(e) {
 }
 
 function handleDetailKeyboard(e) {
-    const fields = getAvailableFields();
+    const fields = getDetailRows(currentItem);
 
     if (e.key === 'ArrowDown') {
         e.preventDefault();
@@ -711,6 +1004,7 @@ function handleDetailKeyboard(e) {
 
     if (e.key === 'ArrowLeft') {
         e.preventDefault();
+        discardPendingTotp();
         switchState(State.LIST);
         renderResults();
         return;
@@ -719,13 +1013,7 @@ function handleDetailKeyboard(e) {
     if (e.key === 'Enter') {
         e.preventDefault();
         const field = fields[selectedFieldIndex];
-        if (field && currentItem) {
-            if (field.key === 'uri') {
-                openUrl(currentItem[field.key]);
-            } else {
-                copyField(currentItem.id, field.key);
-            }
-        }
+        if (field) activateRow(field);
         return;
     }
 
@@ -1053,7 +1341,7 @@ window.bitty.onOpenSettings(() => {
 
 window.bitty.onSyncComplete(async () => {
     if (currentState === State.LIST || currentState === State.DETAIL) {
-        await performSearch(searchInput.value);
+        await reloadItems();
         statusIndicator.innerHTML = '<span class="status-dot"></span> Unlocked';
         showToast('Vault synced');
     }

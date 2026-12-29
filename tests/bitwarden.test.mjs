@@ -22,6 +22,21 @@ function mockBw(responses = {}) {
     });
 }
 
+const SECRET = 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ';
+
+// Answers `bw` calls and records what was written to stdin.
+function mockVault(rawItem) {
+    const calls = [];
+    childProcess.execFile.mockReset().mockImplementation((_path, args, _options, callback) => {
+        const call = { args, input: undefined };
+        calls.push(call);
+        const responses = { unlock: 'KEY', list: JSON.stringify([rawItem]), get: JSON.stringify(rawItem) };
+        queueMicrotask(() => callback(null, responses[args[0]] ?? '', ''));
+        return { stdin: { on: () => { }, end: (input) => { call.input = input; } } };
+    });
+    return calls;
+}
+
 function mockSettings(values) {
     const defaults = settings.getDefaults();
     vi.spyOn(settings, 'get').mockImplementation((key) => values[key] ?? defaults[key]);
@@ -157,6 +172,76 @@ describe('bitwarden', () => {
             bitwarden.setCachedItems([{ ...item, username: '' }]);
 
             expect(await bitwarden.copyField('1', 'username')).toBe(false);
+        });
+    });
+
+    describe('2FA codes', () => {
+        const rawItem = { id: '1', type: 1, name: 'Test', login: { username: 'u', password: 'p', totp: null } };
+
+        async function unlockWith(item) {
+            const calls = mockVault(item);
+            await bitwarden.unlock('pass');
+            await bitwarden.listItems();
+            calls.length = 0;
+            return calls;
+        }
+
+        afterEach(() => {
+            mockBw();
+            return bitwarden.lock();
+        });
+
+        it('keeps the secret out of the public item', () => {
+            const item = bitwarden.toPublicItem({ id: '1', name: 'Test', totp: SECRET });
+            expect(item.hasTotp).toBe(true);
+            expect(JSON.stringify(item)).not.toContain(SECRET);
+        });
+
+        it('copies the current code instead of the secret', async () => {
+            clipboard.writeText.mockReset().mockResolvedValue();
+            mockSettings({ clipboardClearSeconds: 0 });
+            bitwarden.setCachedItems([{ id: '1', name: 'Test', totp: SECRET }]);
+
+            expect(await bitwarden.copyField('1', 'totp')).toBe(true);
+            expect(clipboard.writeText.mock.calls[0][0]).toMatch(/^\d{6}$/);
+        });
+
+        it('saves a scanned secret through stdin and keeps the other fields', async () => {
+            const calls = await unlockWith(rawItem);
+            bitwarden.previewTotp('1', SECRET);
+            await bitwarden.savePendingTotp('1');
+
+            const edit = calls.find(({ args }) => args[0] === 'edit');
+            expect(edit.args).toEqual(['edit', 'item', '1']);
+            expect(JSON.parse(Buffer.from(edit.input, 'base64').toString())).toEqual({
+                ...rawItem, login: { ...rawItem.login, totp: SECRET },
+            });
+        });
+
+        it('never overwrites an existing secret', async () => {
+            const calls = await unlockWith({ ...rawItem, login: { ...rawItem.login, totp: 'ABCDEFGHABCDEFGH' } });
+            bitwarden.previewTotp('1', SECRET);
+
+            await expect(bitwarden.savePendingTotp('1')).rejects.toThrow('already has');
+            expect(calls.some(({ args }) => args[0] === 'edit')).toBe(false);
+        });
+
+        it('forgets a scanned secret when the vault locks', async () => {
+            await unlockWith(rawItem);
+            bitwarden.previewTotp('1', SECRET);
+            await bitwarden.lock();
+            expect(bitwarden.getPendingTotp('1')).toBeNull();
+        });
+    });
+
+    describe('createItem', () => {
+        it('does not put the password in the command arguments', async () => {
+            const calls = mockVault({ id: '1', type: 1, name: 'New' });
+            await bitwarden.createItem({ name: 'New', password: 'hunter2' });
+
+            const create = calls.find(({ args }) => args[0] === 'create');
+            expect(create.args).toEqual(['create', 'item']);
+            expect(JSON.parse(Buffer.from(create.input, 'base64').toString()).login.password).toBe('hunter2');
         });
     });
 
