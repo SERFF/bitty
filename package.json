@@ -37,6 +37,7 @@
     "vitest": "^5.1.2"
   },
   "dependencies": {
-    "auto-launch": "^5.0.6"
+    "auto-launch": "^5.0.6",
+    "jsqr": "^1.4.0"
   }
 }

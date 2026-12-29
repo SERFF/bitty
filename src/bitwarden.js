@@ -2,6 +2,10 @@ const { spawn, execFile } = require('child_process');
 const { clipboard } = require('electron');
 const settings = require('./settings');
 const vaultCache = require('./vaultCache');
+const totp = require('./totp');
+
+const MAX_BW_OUTPUT = 64 * 1024 * 1024;
+const ATTACHMENT_TIMEOUT = 10 * 60 * 1000;
 
 function getBwPath() {
   return settings.get('bwPath');
@@ -15,6 +19,7 @@ let sessionKey = null;
 let cachedItems = [];
 let pendingLoginProcess = null;
 let clipboardTimer = null;
+let pendingTotp = null;
 
 function runBw(args, options = {}) {
   return new Promise((resolve, reject) => {
@@ -24,15 +29,21 @@ function runBw(args, options = {}) {
       env.BW_SESSION = sessionKey;
     }
 
-    const { env: _discardedEnv, ...restOptions } = options;
+    const { env: _discardedEnv, input, ...restOptions } = options;
 
-    execFile(getBwPath(), args, { env, timeout: 30000, ...restOptions }, (error, stdout, stderr) => {
+    const child = execFile(getBwPath(), args, { env, timeout: 30000, maxBuffer: MAX_BW_OUTPUT, ...restOptions }, (error, stdout, stderr) => {
       if (error) {
         reject(new Error(stderr || error.message));
         return;
       }
       resolve(stdout.trim());
     });
+
+    // Secrets go through stdin: arguments are visible to every process.
+    if (input !== undefined) {
+      child.stdin.on('error', () => { });
+      child.stdin.end(input);
+    }
   });
 }
 
@@ -99,6 +110,7 @@ async function logout() {
   } catch (_) { }
   sessionKey = null;
   cachedItems = [];
+  pendingTotp = null;
   vaultCache.clearEncryptionKey();
   vaultCache.clear();
   vaultCache.clearPasswordHash();
@@ -293,6 +305,7 @@ async function unlock(password) {
 function lock() {
   sessionKey = null;
   cachedItems = [];
+  pendingTotp = null;
   vaultCache.clearEncryptionKey();
   return runBw(['lock']);
 }
@@ -306,6 +319,11 @@ async function listItems() {
     return cachedItems;
   }
 
+  return refreshItems();
+}
+
+// Keeps the current items in place until the new list is there.
+async function refreshItems() {
   const listSession = sessionKey;
   const output = await runBw(['list', 'items']);
 
@@ -326,6 +344,8 @@ async function listItems() {
       uri: item.login?.uris?.[0]?.uri || '',
       notes: item.notes || '',
       folderId: item.folderId,
+      totp: item.login?.totp || '',
+      attachments: (item.attachments || []).map(({ id, fileName, sizeName }) => ({ id, fileName, sizeName })),
     }));
 
   vaultCache.save(cachedItems);
@@ -365,11 +385,94 @@ function getItemById(id) {
   return cachedItems.find((item) => item.id === id) || null;
 }
 
+// What the window gets to see: the 2FA secret itself stays in the main process.
+function toPublicItem(item) {
+  if (!item) return null;
+
+  const { totp: secret, ...rest } = item;
+  return { ...rest, hasTotp: Boolean(secret && totp.parse(secret)), attachments: item.attachments || [] };
+}
+
+function getTotp(id) {
+  const secret = getItemById(id)?.totp;
+  return secret ? totp.generate(secret) : null;
+}
+
+function requireSession() {
+  if (!sessionKey) throw new Error('Vault is locked');
+}
+
+function requireItem(id) {
+  const item = getItemById(id);
+  if (!item) throw new Error('Item not found');
+  return item;
+}
+
+function previewTotp(id, secret) {
+  requireItem(id);
+
+  const generated = totp.generate(secret);
+  if (!generated) throw new Error('This is not a valid 2FA key');
+
+  pendingTotp = { id, secret };
+  return generated;
+}
+
+function getPendingTotp(id) {
+  return pendingTotp?.id === id ? totp.generate(pendingTotp.secret) : null;
+}
+
+function cancelTotp() {
+  pendingTotp = null;
+}
+
+async function savePendingTotp(id) {
+  requireSession();
+  if (pendingTotp?.id !== id) throw new Error('Scan the QR code again');
+
+  const { secret } = pendingTotp;
+  // Another device may have changed the item since the last sync.
+  await sync();
+
+  const item = JSON.parse(await runBw(['get', 'item', id]));
+  if (item.login?.totp) {
+    await refreshItems();
+    throw new Error('This item already has a 2FA code');
+  }
+
+  item.login = { ...item.login, totp: secret };
+  await runBw(['edit', 'item', id], { input: encodeItem(item) });
+  pendingTotp = null;
+  await refreshItems();
+}
+
+function encodeItem(item) {
+  return Buffer.from(JSON.stringify(item)).toString('base64');
+}
+
+async function downloadAttachment(id, attachmentId, outputPath) {
+  requireSession();
+  await runBw(
+    ['get', 'attachment', attachmentId, '--itemid', id, '--output', outputPath],
+    { timeout: ATTACHMENT_TIMEOUT }
+  );
+}
+
+async function addAttachment(id, filePath) {
+  requireSession();
+  requireItem(id);
+  await runBw(
+    ['create', 'attachment', '--file', filePath, '--itemid', id],
+    { timeout: ATTACHMENT_TIMEOUT }
+  );
+  await refreshItems();
+}
+
 async function copyField(id, field) {
   const item = getItemById(id);
   if (!item) return false;
 
-  const value = item[field];
+  const value = field === 'totp' ? getTotp(id)?.code : item[field];
   if (!value) return false;
 
   await clipboard.writeText(value);
@@ -405,8 +508,7 @@ async function createItem({ name, username, password, uri, notes }) {
     },
   };
 
-  const encoded = Buffer.from(JSON.stringify(itemJson)).toString('base64');
-  await runBw(['create', 'item', encoded]);
+  await runBw(['create', 'item'], { input: encodeItem(itemJson) });
   cachedItems = [];
   await sync();
   await listItems();
@@ -448,6 +550,14 @@ module.exports = {
   loadCachedItems,
   searchItems,
   getItemById,
+  toPublicItem,
+  getTotp,
+  previewTotp,
+  getPendingTotp,
+  cancelTotp,
+  savePendingTotp,
+  downloadAttachment,
+  addAttachment,
   copyField,
   createItem,
   generatePassword,

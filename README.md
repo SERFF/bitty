@@ -30,7 +30,9 @@
 - 📋 **Keyboard copy** — Copy usernames, passwords, or notes, and open URLs, without touching the mouse
 - 🔒 **Auto-lock** — Vault automatically locks after 5 minutes of inactivity (configurable)
 - 🧹 **Clipboard clearing** — Copied secrets are wiped from your clipboard after 30 seconds (configurable)
-- 🔐 **2FA support** — Full two-factor authentication flow during login
+- 🔐 **2FA login** — Full two-factor authentication flow during login
+- ⏱️ **2FA codes** — See the live code in the list and copy it with `Ctrl + T`; add one by selecting its QR code on your screen
+- 📎 **Attachments** — Save attachments to Downloads and add new ones
 - 🔑 **Password generator** — Generate strong passwords with configurable options
 - ➕ **Quick add** — Create new vault entries without leaving the app
 - 🔄 **Vault sync** — Sync your vault on demand from the tray menu
@@ -86,6 +88,21 @@ npm run build
 5. **Pick a field** with the arrow keys and press `Enter` to copy it, or `←` to go back
 6. The window auto-dismisses after copying, and focus returns to your previous app
 
+### 2FA codes
+
+Logins with an authenticator key show their live code in the list. Press `Ctrl + T` to copy it. After you copy a password from the detail view, the 2FA code is already selected the next time you open Bitty: press `Ctrl + Space`, then `Enter`.
+
+To add a code to a login, press `Ctrl + T` on it. Bitty first looks at your clipboard for a setup key or a screenshot of a QR code. If there is none, drag a rectangle around the QR code on your screen. Bitty shows the new code; press `Enter` to save it or `Esc` to cancel.
+
+Reading the QR code from the screen needs the macOS **Screen Recording** permission. Without it, use the clipboard instead. To replace an existing code, use Bitwarden itself.
+
+### Attachments
+
+Attachments are listed in the detail view. `Enter` saves one to your Downloads folder and shows it in Finder; **Add attachment…** uploads a file.
+
+> [!NOTE]
+> Adding attachments needs Bitwarden Premium or a self-hosted server that offers it, such as Vaultwarden. Bitty calculates 2FA codes itself, so those work with any plan.
+
 ### Authentication
 
 On first launch (or after your session expires), Bitty will prompt you to log in:
@@ -110,6 +127,7 @@ On first launch (or after your session expires), Bitty will prompt you to log in
 |---|---|
 | `↑` `↓` | Navigate results |
 | `Enter` / `→` | View item details |
+| `Ctrl + T` | Copy the 2FA code, or add one |
 | `Ctrl + N` | Create new login |
 | `Cmd + ,` | Open Settings |
 | `Esc` | Close window |
@@ -119,7 +137,8 @@ On first launch (or after your session expires), Bitty will prompt you to log in
 | Shortcut | Action |
 |---|---|
 | `↑` `↓` | Navigate fields |
-| `Enter` | Copy the field, or open it if it is a URL |
+| `Enter` | Copy the field, open the URL, or save the attachment |
+| `Ctrl + T` | Copy the 2FA code, or add one |
 | `Space` | Show or hide the password |
 | `←` / `Esc` | Back to list |
 
@@ -171,8 +190,9 @@ Leave this empty to use the server that the CLI is configured for, which is bitw
 Bitty is designed with security in mind:
 
 - **No plaintext credentials on disk** — Bitty never writes your master password or session key to disk; both are only held in memory.
-- **Encrypted cache** — To open quickly, Bitty stores your logins in `~/Library/Application Support/bitty/vault-cache.json`, encrypted with AES-256-GCM. The key is derived from your master password with scrypt.
+- **Encrypted cache** — To open quickly, Bitty stores your logins, including the keys for 2FA codes, in `~/Library/Application Support/bitty/vault-cache.json`, encrypted with AES-256-GCM. The key is derived from your master password with scrypt.
 - **Password hash** — A salted scrypt hash of your master password is stored in `password-hash.json` in the same folder, so Bitty can check it before the CLI responds. Anyone who can read these files can try to guess your master password offline, so use a strong one.
+- **2FA keys** — The keys stay in the main process; the window only receives the current code. Attachments you save are written to Downloads without encryption.
 - **Auto-lock** — The vault locks automatically after 5 minutes of inactivity by default.
 - **Clipboard clearing** — Copied credentials are cleared from the clipboard after 30 seconds by default.
 - **Context isolation** — The renderer process runs with `contextIsolation: true` and `nodeIntegration: false`, communicating with the main process only through a restricted IPC bridge.
@@ -186,6 +206,7 @@ Bitty is designed with security in mind:
 |---|---|
 | Framework | [Electron](https://www.electronjs.org/) |
 | Vault Backend | [Bitwarden CLI](https://bitwarden.com/help/cli/) |
+| QR codes | [jsQR](https://github.com/cozmo/jsQR) |
 | Auto Launch | [auto-launch](https://github.com/Teamwork/node-auto-launch) |
 | Build | [electron-builder](https://www.electron.build/) |
 
@@ -203,6 +224,8 @@ bitty/
 │   ├── main.js              # Electron main process
 │   ├── bitwarden.js         # Bitwarden CLI wrapper
 │   ├── preload.js           # Context bridge (IPC API)
+│   ├── totp.js              # 2FA code generation
+│   ├── totpScan.js          # Reads 2FA keys from the clipboard or screen
 │   ├── settings.js          # Persistent settings with schema validation
 │   ├── vaultCache.js        # Encrypted vault cache (AES-256-GCM)
 │   └── renderer/
@@ -212,6 +235,7 @@ bitty/
 ├── tests/
 │   ├── bitwarden.test.mjs   # Bitwarden module tests
 │   ├── settings.test.mjs    # Settings validation tests
+│   ├── totp.test.mjs        # 2FA code tests
 │   └── vaultCache.test.mjs  # Vault cache encryption tests
 ├── vitest.config.mjs
 ├── package.json
@@ -259,7 +283,6 @@ Contributions are welcome! Here's how to get started:
 ### Ideas for contributions
 
 - Windows / Linux support
-- TOTP (authenticator) code display
 - Folder-based browsing
 - Browser extension integration
 

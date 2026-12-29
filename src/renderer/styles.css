@@ -413,6 +413,65 @@ body {
   color: var(--text-secondary);
 }
 
+.field-value.action {
+  font-family: var(--font);
+  color: var(--accent);
+}
+
+.totp {
+  display: none;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.totp-code {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--accent);
+}
+
+.totp-seconds {
+  font-size: 10px;
+  color: var(--text-secondary);
+  min-width: 20px;
+}
+
+.totp-ring {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: conic-gradient(var(--accent) calc(var(--left, 1) * 360deg), var(--bg-field) 0);
+}
+
+.totp.expiring .totp-code {
+  color: var(--danger);
+}
+
+.totp.expiring .totp-ring {
+  background: conic-gradient(var(--danger) calc(var(--left, 1) * 360deg), var(--bg-field) 0);
+}
+
+.detail-field .totp.live,
+.result-item.selected .totp.live {
+  display: inline-flex;
+}
+
+.totp-badge {
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.4px;
+  color: var(--text-secondary);
+  border: 0.5px solid var(--border-strong);
+  border-radius: 4px;
+  padding: 1px 4px;
+}
+
+.result-item.selected .totp-badge:has(+ .totp.live) {
+  display: none;
+}
+
 .reveal-hint {
   float: right;
   font-weight: 500;
@@ -618,6 +677,12 @@ kbd {
   display: flex;
   align-items: center;
   gap: 6px;
+}
+
+.copied-toast.error {
+  color: var(--danger);
+  max-width: 80%;
+  border-radius: var(--radius);
 }
 
 .copied-toast svg {
