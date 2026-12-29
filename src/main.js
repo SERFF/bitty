@@ -687,7 +687,12 @@ function registerIpcHandlers() {
 app.dock?.hide();
 
 app.whenReady().then(() => {
-    Menu.setApplicationMenu(null);
+    // Never visible, but macOS only handles Cmd+C, Cmd+V and Cmd+A in text
+    // fields when an Edit menu has those shortcuts.
+    Menu.setApplicationMenu(Menu.buildFromTemplate([
+        { label: 'Bitty', submenu: [{ role: 'about' }] },
+        { role: 'editMenu' },
+    ]));
     nativeTheme.themeSource = settings.get('theme');
     createWindow();
     createTray();
