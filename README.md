@@ -25,21 +25,23 @@
 
 ## Features
 
-- ⚡ **Instant search** — Fuzzy search across names, usernames, and URLs
-- ⌨️ **Global hotkey** — Toggle Bitty from anywhere with `Ctrl + Space`
-- 📋 **One-key copy** — Copy usernames, passwords, URIs, or notes with a single keystroke
-- 🔒 **Auto-lock** — Vault automatically locks after 5 minutes of inactivity
-- 🧹 **Clipboard clearing** — Copied secrets are wiped from your clipboard after 30 seconds
+- ⚡ **Instant search** — Search across names, usernames, and URLs
+- ⌨️ **Global hotkey** — Toggle Bitty from anywhere with `Ctrl + Space` (configurable)
+- 📋 **Keyboard copy** — Copy usernames, passwords, or notes, and open URLs, without touching the mouse
+- 🔒 **Auto-lock** — Vault automatically locks after 5 minutes of inactivity (configurable)
+- 🧹 **Clipboard clearing** — Copied secrets are wiped from your clipboard after 30 seconds (configurable)
 - 🔐 **2FA support** — Full two-factor authentication flow during login
 - 🔑 **Password generator** — Generate strong passwords with configurable options
 - ➕ **Quick add** — Create new vault entries without leaving the app
 - 🔄 **Vault sync** — Sync your vault on demand from the tray menu
 - 🚀 **Launch at login** — Optionally start Bitty when you log in
+- 🌗 **Light and dark theme** — Follows macOS, or pick one yourself
+- 🏠 **Self-hosted servers** — Works with bitwarden.com, bitwarden.eu, and your own server
 - 🪟 **Native feel** — Frameless, transparent window with macOS vibrancy
 
 ## Prerequisites
 
-Bitty requires the **Bitwarden CLI** (`bw`) to be installed on your system.
+Bitty requires **macOS 13 (Ventura)** or later and the **Bitwarden CLI** (`bw`).
 
 ### Install the Bitwarden CLI
 
@@ -51,18 +53,14 @@ brew install bitwarden-cli
 # https://bitwarden.com/help/cli/#download-and-install
 ```
 
-Make sure the CLI is available at `/opt/homebrew/bin/bw`. If you installed it elsewhere, update the `BW_PATH` constant in `src/bitwarden.js`.
+Bitty looks for the CLI at `/opt/homebrew/bin/bw`. If you installed it elsewhere, see [Bitwarden CLI path](#bitwarden-cli-path).
 
 > [!NOTE]
 > You must have an existing Bitwarden account. Bitty authenticates through the official Bitwarden CLI — your master password is never stored by Bitty.
 
 ## Installation
 
-### Download a release
-
-Download the latest `.dmg` from the [Releases](https://github.com/SERFF/bitty/releases) page, open it, and drag Bitty to your Applications folder.
-
-### Build from source
+There is no prebuilt download yet, so build Bitty from source. You need Node.js 22.12 or later (24 recommended).
 
 ```bash
 # Clone the repository
@@ -84,8 +82,8 @@ npm run build
 1. **Launch Bitty** — the app icon appears in your menu bar
 2. **Press `Ctrl + Space`** to open the search window
 3. **Type to search** your vault entries
-4. **Navigate** with arrow keys and press `Enter` to copy the password
-5. **Press `→`** to view item details, `←` to go back
+4. **Navigate** with the arrow keys and press `Enter` or `→` to open an entry
+5. **Pick a field** with the arrow keys and press `Enter` to copy it, or `←` to go back
 6. The window auto-dismisses after copying, and focus returns to your previous app
 
 ### Authentication
@@ -104,29 +102,26 @@ On first launch (or after your session expires), Bitty will prompt you to log in
 
 | Shortcut | Action |
 |---|---|
-| `Ctrl + Space` | Toggle Bitty window |
+| `Ctrl + Space` | Toggle Bitty window (change it in Settings) |
 
 ### Search View
 
 | Shortcut | Action |
 |---|---|
 | `↑` `↓` | Navigate results |
-| `→` | View item details |
-| `←` | Back to list |
-| `Enter` | Copy password |
+| `Enter` / `→` | View item details |
 | `Ctrl + N` | Create new login |
+| `Cmd + ,` | Open Settings |
 | `Esc` | Close window |
 
 ### Detail View
 
 | Shortcut | Action |
 |---|---|
-| `U` | Copy username |
-| `P` | Copy password |
-| `L` | Copy URL |
-| `O` | Copy notes |
-| `←` | Back to list |
-| `Esc` | Close window |
+| `↑` `↓` | Navigate fields |
+| `Enter` | Copy the field, or open it if it is a URL |
+| `Space` | Show or hide the password |
+| `←` / `Esc` | Back to list |
 
 ### New Login View
 
@@ -139,21 +134,47 @@ On first launch (or after your session expires), Bitty will prompt you to log in
 
 ### Tray Menu
 
-Right-click the menu bar icon for additional options:
+Click the menu bar icon for additional options:
 
 - **Show** — Open the search window
 - **Sync Vault** — Pull latest changes from Bitwarden
-- **Launch at Login** — Toggle auto-start
+- **Settings…** — Open Settings (the vault must be unlocked)
 - **Lock Vault** — Immediately lock the vault
 - **Quit** — Exit Bitty
+
+## Settings
+
+Open Settings with `Cmd + ,` or from the tray menu.
+
+| Section | Options |
+|---|---|
+| **Security** | Auto-lock timeout, clipboard clearing, lock on close, lock on screen lock |
+| **General** | Global shortcut, launch at login, show in Dock |
+| **Appearance** | Theme, window position, results per page |
+| **Password Generator** | Default length and character sets |
+| **Bitwarden CLI** | CLI path, server URL |
+
+### Bitwarden CLI path
+
+If `bw` is not at `/opt/homebrew/bin/bw`, set the path under **Settings → Bitwarden CLI → CLI path**. Settings only opens while the vault is unlocked, so if Bitty can't find `bw` on first launch, create `~/Library/Application Support/bitty/settings.json` instead and restart Bitty:
+
+```json
+{ "bwPath": "/your/custom/path/to/bw" }
+```
+
+### Server URL
+
+Leave this empty to use the server that the CLI is configured for, which is bitwarden.com by default. For the EU region use `https://vault.bitwarden.eu`; for a self-hosted server enter its full `https://` address. Changing the server signs you out. To sign in to another server on first launch, run `bw config server <url>` before you start Bitty.
 
 ## Security
 
 Bitty is designed with security in mind:
 
-- **No credential storage** — Bitty never persists your master password or session key to disk. Everything is held in memory only.
-- **Auto-lock** — The vault locks automatically after 5 minutes of inactivity.
-- **Clipboard clearing** — Copied credentials are automatically cleared from the clipboard after 30 seconds.
+- **No plaintext credentials on disk** — Bitty never writes your master password or session key to disk; both are only held in memory.
+- **Encrypted cache** — To open quickly, Bitty stores your logins in `~/Library/Application Support/bitty/vault-cache.json`, encrypted with AES-256-GCM. The key is derived from your master password with scrypt.
+- **Password hash** — A salted scrypt hash of your master password is stored in `password-hash.json` in the same folder, so Bitty can check it before the CLI responds. Anyone who can read these files can try to guess your master password offline, so use a strong one.
+- **Auto-lock** — The vault locks automatically after 5 minutes of inactivity by default.
+- **Clipboard clearing** — Copied credentials are cleared from the clipboard after 30 seconds by default.
 - **Context isolation** — The renderer process runs with `contextIsolation: true` and `nodeIntegration: false`, communicating with the main process only through a restricted IPC bridge.
 - **Content Security Policy** — Strict CSP prevents loading of external scripts, styles, or images.
 - **Input validation** — All IPC handlers validate input types and restrict copy fields to an explicit allowlist.
@@ -172,6 +193,7 @@ Bitty is designed with security in mind:
 
 ```
 bitty/
+├── .github/                 # CI and Dependabot
 ├── assets/
 │   ├── icon.icns            # macOS app icon
 │   ├── icon.png             # Source icon
@@ -207,6 +229,12 @@ npm start
 
 The app will launch and appear in your menu bar. Press `Ctrl + Space` to open the search window.
 
+### Running the tests
+
+```bash
+npm test
+```
+
 ### Building for distribution
 
 ```bash
@@ -214,14 +242,6 @@ npm run build
 ```
 
 This creates a `.dmg` file in the `dist/` directory.
-
-### Customizing the Bitwarden CLI path
-
-If `bw` is not installed at `/opt/homebrew/bin/bw`, update the `BW_PATH` constant at the top of `src/bitwarden.js`:
-
-```javascript
-const BW_PATH = '/your/custom/path/to/bw';
-```
 
 ## Contributing
 
@@ -232,7 +252,7 @@ Contributions are welcome! Here's how to get started:
    ```bash
    git checkout -b feature/my-awesome-feature
    ```
-3. **Make your changes** and test them locally with `npm start`
+3. **Make your changes** and test them locally with `npm test` and `npm start`
 4. **Commit** with a clear, descriptive message
 5. **Open a Pull Request** against `main`
 
@@ -241,8 +261,6 @@ Contributions are welcome! Here's how to get started:
 - Windows / Linux support
 - TOTP (authenticator) code display
 - Folder-based browsing
-- Configurable auto-lock timeout
-- Configurable global hotkey
 - Browser extension integration
 
 ## License
