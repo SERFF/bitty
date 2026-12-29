@@ -268,7 +268,7 @@ document.addEventListener('visibilitychange', () => {
 });
 
 function renderResults(selectionOnly = false) {
-    const currentIds = items.map((item) => `${item.id}:${item.hasTotp}`);
+    const currentIds = items.map((item) => JSON.stringify([item.id, item.name, item.username, item.hasTotp]));
     const isSameList = selectionOnly ||
         (currentIds.length === renderedItemIds.length &&
             currentIds.every((key, i) => key === renderedItemIds[i]));
@@ -1260,7 +1260,8 @@ async function saveServerUrl() {
         return;
     }
 
-    showServerHint();
+    settingServerHint.textContent = 'Signing out and changing the server…';
+    settingServerHint.classList.remove('error');
     savedServerUrl = url;
     await saveSettings();
 }
