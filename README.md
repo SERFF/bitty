@@ -164,7 +164,7 @@ If `bw` is not at `/opt/homebrew/bin/bw`, set the path under **Settings → Bitw
 
 ### Server URL
 
-Leave this empty to use the server that the CLI is configured for, which is bitwarden.com by default. For the EU region use `https://vault.bitwarden.eu`; for a self-hosted server enter its full `https://` address. Changing the server signs you out. To sign in to another server on first launch, run `bw config server <url>` before you start Bitty.
+Leave this empty to use the server that the CLI is configured for, which is bitwarden.com by default. For the EU region use `https://vault.bitwarden.eu`; for a self-hosted server enter its full `https://` address. Press `Enter` to apply it; changing the server signs you out. To sign in to another server on first launch, run `bw config server <url>` before you start Bitty.
 
 ## Security
 
