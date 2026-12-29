@@ -155,7 +155,6 @@ function login(email, password) {
     child.stderr.on('data', (data) => {
       const chunk = data.toString();
       stderr += chunk;
-      console.log('[Bitty] bw stderr:', chunk.trim());
       const lower = (stderr).toLowerCase();
 
       if (lower.includes('otp') || lower.includes('two-step') || lower.includes('verification') || lower.includes('2fa') || lower.includes('code')) {
@@ -214,19 +213,18 @@ function submitCode(code) {
     }, 30000);
 
     child.stdout.removeAllListeners('data');
+    // The login listener treats any prompt text as a new code request, which
+    // would swallow the session key when bw repeats its prompt.
+    child.stderr.removeAllListeners('data');
+    child.stderr.resume();
     let stdout = pendingLoginProcess.stdout || '';
 
     child.stdout.on('data', (data) => {
       stdout += data.toString();
-      console.log('[Bitty] bw stdout after code:', data.toString().trim());
-    });
-
-    child.stderr.on('data', (data) => {
-      console.log('[Bitty] bw stderr after code:', data.toString().trim());
     });
 
     child.on('close', (exitCode) => {
-      console.log('[Bitty] bw login closed with code:', exitCode, 'stdout:', stdout.trim());
+      console.log('[Bitty] bw login closed with code:', exitCode);
 
       if (exitCode === 0 && stdout.trim()) {
         sessionKey = stdout.trim();
@@ -327,24 +325,28 @@ function getItemById(id) {
   return cachedItems.find((item) => item.id === id) || null;
 }
 
-function copyField(id, field) {
+async function copyField(id, field) {
   const item = getItemById(id);
   if (!item) return false;
 
   const value = item[field];
   if (!value) return false;
 
-  clipboard.writeText(value);
+  await clipboard.writeText(value);
 
   if (clipboardTimer) clearTimeout(clipboardTimer);
 
   const clearMs = getClipboardClearMs();
   if (clearMs > 0) {
-    clipboardTimer = setTimeout(() => {
-      if (clipboard.readText() === value) {
-        clipboard.writeText('');
-      }
+    clipboardTimer = setTimeout(async () => {
       clipboardTimer = null;
+      try {
+        if (await clipboard.readText() === value) {
+          await clipboard.writeText('');
+        }
+      } catch (error) {
+        console.error('[Bitty] Clearing the clipboard failed:', error.message);
+      }
     }, clearMs);
   }
 
