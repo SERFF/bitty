@@ -337,7 +337,7 @@ function registerIpcHandlers() {
             if (typeof id !== 'string') return { success: false, error: 'Invalid id' };
             if (!ALLOWED_COPY_FIELDS.has(field)) return { success: false, error: 'Invalid field' };
             resetAutoLockTimer();
-            const copied = bitwarden.copyField(id, field);
+            const copied = await bitwarden.copyField(id, field);
             if (copied) {
                 dismissAndRestore();
             }

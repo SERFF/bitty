@@ -1,19 +1,19 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { createRequire } from 'module';
+import { EventEmitter } from 'events';
 
-vi.mock('electron', () => ({
-    clipboard: {
-        writeText: vi.fn(),
-        readText: vi.fn(() => ''),
-    },
-}));
+// The sources are CommonJS, so their require() calls bypass vi.mock().
+// Replace the modules in Node's own cache instead.
+const require = createRequire(import.meta.url);
+const clipboard = { writeText: vi.fn(), readText: vi.fn() };
+const electronPath = require.resolve('electron');
+require.cache[electronPath] = { id: electronPath, filename: electronPath, loaded: true, exports: { clipboard } };
 
-vi.mock('child_process', () => ({
-    execFile: vi.fn(),
-    spawn: vi.fn(),
-}));
+const childProcess = require('child_process');
+childProcess.spawn = vi.fn();
+childProcess.execFile = vi.fn();
 
-const bitwarden = await import('../src/bitwarden.js');
-const { clipboard } = await import('electron');
+const bitwarden = require('../src/bitwarden.js');
 
 describe('bitwarden', () => {
     beforeEach(() => {
@@ -89,35 +89,84 @@ describe('bitwarden', () => {
     });
 
     describe('copyField', () => {
-        it('attempts to copy value to clipboard', () => {
-            bitwarden.setCachedItems([
-                { id: '1', name: 'Test', username: 'myuser', password: 'mypass', uri: '', notes: '' },
-            ]);
+        const item = { id: '1', name: 'Test', username: 'myuser', password: 'mypass', uri: '', notes: '' };
 
-            try {
-                const result = bitwarden.copyField('1', 'username');
-                expect(result).toBe(true);
-            } catch {
-                // clipboard.writeText throws in test environment (CJS/ESM boundary)
-            }
+        beforeEach(() => {
+            vi.useFakeTimers();
+            clipboard.writeText.mockReset().mockResolvedValue();
+            clipboard.readText.mockReset().mockResolvedValue('');
+            bitwarden.setCachedItems([item]);
         });
 
-        it('returns false for missing item', () => {
-            expect(bitwarden.copyField('missing', 'username')).toBe(false);
+        afterEach(() => {
+            vi.useRealTimers();
         });
 
-        it('returns false for empty field', () => {
-            bitwarden.setCachedItems([
-                { id: '1', name: 'Test', username: '', password: 'p', uri: '', notes: '' },
-            ]);
+        it('copies the value to the clipboard', async () => {
+            expect(await bitwarden.copyField('1', 'username')).toBe(true);
+            expect(clipboard.writeText).toHaveBeenCalledWith('myuser');
+        });
 
-            expect(bitwarden.copyField('1', 'username')).toBe(false);
+        it('clears the clipboard after the timeout', async () => {
+            clipboard.readText.mockResolvedValue('mypass');
+
+            await bitwarden.copyField('1', 'password');
+            await vi.advanceTimersByTimeAsync(29000);
+            expect(clipboard.writeText).toHaveBeenCalledTimes(1);
+
+            await vi.advanceTimersByTimeAsync(1000);
+            expect(clipboard.writeText).toHaveBeenLastCalledWith('');
+        });
+
+        it('leaves the clipboard alone when it holds something else', async () => {
+            clipboard.readText.mockResolvedValue('copied elsewhere');
+
+            await bitwarden.copyField('1', 'password');
+            await vi.advanceTimersByTimeAsync(30000);
+            expect(clipboard.writeText).toHaveBeenCalledTimes(1);
+        });
+
+        it('returns false for missing item', async () => {
+            expect(await bitwarden.copyField('missing', 'username')).toBe(false);
+        });
+
+        it('returns false for empty field', async () => {
+            bitwarden.setCachedItems([{ ...item, username: '' }]);
+
+            expect(await bitwarden.copyField('1', 'username')).toBe(false);
         });
     });
 
     describe('isUnlocked', () => {
         it('returns false by default', () => {
             expect(bitwarden.isUnlocked()).toBe(false);
+        });
+    });
+
+    describe('submitCode', () => {
+        it('never logs the session key or the code', async () => {
+            const child = new EventEmitter();
+            child.stdout = new EventEmitter();
+            child.stderr = Object.assign(new EventEmitter(), { resume: vi.fn() });
+            child.stdin = { write: vi.fn(), end: vi.fn() };
+            child.kill = vi.fn();
+            childProcess.spawn.mockReturnValue(child);
+            const log = vi.spyOn(console, 'log').mockImplementation(() => { });
+
+            const login = bitwarden.login('user@test.com', 'pass');
+            child.stderr.emit('data', 'Two-step login code:');
+            expect(await login).toEqual({ needsCode: true });
+
+            const submit = bitwarden.submitCode('123456');
+            child.stderr.emit('data', 'Two-step login code: 123456');
+            child.stdout.emit('data', 'SESSION-KEY');
+            child.emit('close', 0);
+            expect(await submit).toBe('SESSION-KEY');
+
+            const logged = log.mock.calls.flat().join(' ');
+            log.mockRestore();
+            expect(logged).not.toContain('SESSION-KEY');
+            expect(logged).not.toContain('123456');
         });
     });
 });
