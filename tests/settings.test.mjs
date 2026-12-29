@@ -142,6 +142,18 @@ describe('settings', () => {
         });
     });
 
+    describe('serverUrl', () => {
+        it('accepts an empty value or an https address', () => {
+            expect(settings.isValidValue('serverUrl', '')).toBe(true);
+            expect(settings.isValidValue('serverUrl', 'https://vault.bitwarden.eu')).toBe(true);
+        });
+
+        it('rejects anything else', () => {
+            expect(settings.isValidValue('serverUrl', 'http://vault.example.com')).toBe(false);
+            expect(settings.isValidValue('serverUrl', 'vault.example.com')).toBe(false);
+        });
+    });
+
     describe('save', () => {
         it('validates settings before saving', () => {
             vi.spyOn(fs, 'existsSync').mockReturnValue(true);

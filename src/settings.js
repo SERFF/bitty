@@ -42,7 +42,7 @@ const SCHEMA = {
     passwordNumbers: { type: 'boolean' },
     passwordSpecial: { type: 'boolean' },
     bwPath: { type: 'string', maxLength: 256 },
-    serverUrl: { type: 'string', maxLength: 256 },
+    serverUrl: { type: 'string', maxLength: 256, httpsUrl: true },
 };
 
 let settingsPath = null;
@@ -71,6 +71,14 @@ function getSettingsPath() {
     return settingsPath;
 }
 
+function isHttpsUrl(value) {
+    try {
+        return new URL(value).protocol === 'https:';
+    } catch {
+        return false;
+    }
+}
+
 function isValidValue(key, value) {
     const rule = SCHEMA[key];
     if (!rule) return false;
@@ -87,6 +95,7 @@ function isValidValue(key, value) {
 
     if (rule.type === 'string') {
         if (rule.maxLength !== undefined && value.length > rule.maxLength) return false;
+        if (rule.httpsUrl && value !== '' && !isHttpsUrl(value)) return false;
     }
 
     return true;

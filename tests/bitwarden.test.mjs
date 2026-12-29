@@ -1,22 +1,35 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { createRequire } from 'module';
+import { EventEmitter } from 'events';
 
-vi.mock('electron', () => ({
-    clipboard: {
-        writeText: vi.fn(),
-        readText: vi.fn(() => ''),
-    },
-}));
+// The sources are CommonJS, so their require() calls bypass vi.mock().
+// Replace the modules in Node's own cache instead.
+const require = createRequire(import.meta.url);
+const clipboard = { writeText: vi.fn(), readText: vi.fn() };
+const electronPath = require.resolve('electron');
+require.cache[electronPath] = { id: electronPath, filename: electronPath, loaded: true, exports: { clipboard } };
 
-vi.mock('child_process', () => ({
-    execFile: vi.fn(),
-    spawn: vi.fn(),
-}));
+const childProcess = require('child_process');
+childProcess.spawn = vi.fn();
+childProcess.execFile = vi.fn();
 
-const bitwarden = await import('../src/bitwarden.js');
-const { clipboard } = await import('electron');
+const settings = require('../src/settings.js');
+const bitwarden = require('../src/bitwarden.js');
+
+function mockBw(responses = {}) {
+    childProcess.execFile.mockReset().mockImplementation((_path, args, _options, callback) => {
+        callback(null, responses[args[0]] ?? '', '');
+    });
+}
+
+function mockSettings(values) {
+    const defaults = settings.getDefaults();
+    vi.spyOn(settings, 'get').mockImplementation((key) => values[key] ?? defaults[key]);
+}
 
 describe('bitwarden', () => {
     beforeEach(() => {
+        vi.restoreAllMocks();
         bitwarden.clearCache();
     });
 
@@ -35,6 +48,16 @@ describe('bitwarden', () => {
 
             const results = bitwarden.searchItems('');
             expect(results.length).toBe(50);
+        });
+
+        it('limits results to the resultsPerPage setting', () => {
+            mockSettings({ resultsPerPage: 25 });
+            bitwarden.setCachedItems(Array.from({ length: 60 }, (_, i) => ({
+                id: String(i), name: `Item ${i}`, username: '', password: '', uri: '', notes: '',
+            })));
+
+            expect(bitwarden.searchItems('').length).toBe(25);
+            expect(bitwarden.searchItems('item').length).toBe(25);
         });
 
         it('filters items by search terms', () => {
@@ -89,35 +112,166 @@ describe('bitwarden', () => {
     });
 
     describe('copyField', () => {
-        it('attempts to copy value to clipboard', () => {
-            bitwarden.setCachedItems([
-                { id: '1', name: 'Test', username: 'myuser', password: 'mypass', uri: '', notes: '' },
-            ]);
+        const item = { id: '1', name: 'Test', username: 'myuser', password: 'mypass', uri: '', notes: '' };
 
-            try {
-                const result = bitwarden.copyField('1', 'username');
-                expect(result).toBe(true);
-            } catch {
-                // clipboard.writeText throws in test environment (CJS/ESM boundary)
-            }
+        beforeEach(() => {
+            vi.useFakeTimers();
+            clipboard.writeText.mockReset().mockResolvedValue();
+            clipboard.readText.mockReset().mockResolvedValue('');
+            bitwarden.setCachedItems([item]);
         });
 
-        it('returns false for missing item', () => {
-            expect(bitwarden.copyField('missing', 'username')).toBe(false);
+        afterEach(() => {
+            vi.useRealTimers();
         });
 
-        it('returns false for empty field', () => {
-            bitwarden.setCachedItems([
-                { id: '1', name: 'Test', username: '', password: 'p', uri: '', notes: '' },
-            ]);
+        it('copies the value to the clipboard', async () => {
+            expect(await bitwarden.copyField('1', 'username')).toBe(true);
+            expect(clipboard.writeText).toHaveBeenCalledWith('myuser');
+        });
 
-            expect(bitwarden.copyField('1', 'username')).toBe(false);
+        it('clears the clipboard after the timeout', async () => {
+            clipboard.readText.mockResolvedValue('mypass');
+
+            await bitwarden.copyField('1', 'password');
+            await vi.advanceTimersByTimeAsync(29000);
+            expect(clipboard.writeText).toHaveBeenCalledTimes(1);
+
+            await vi.advanceTimersByTimeAsync(1000);
+            expect(clipboard.writeText).toHaveBeenLastCalledWith('');
+        });
+
+        it('leaves the clipboard alone when it holds something else', async () => {
+            clipboard.readText.mockResolvedValue('copied elsewhere');
+
+            await bitwarden.copyField('1', 'password');
+            await vi.advanceTimersByTimeAsync(30000);
+            expect(clipboard.writeText).toHaveBeenCalledTimes(1);
+        });
+
+        it('returns false for missing item', async () => {
+            expect(await bitwarden.copyField('missing', 'username')).toBe(false);
+        });
+
+        it('returns false for empty field', async () => {
+            bitwarden.setCachedItems([{ ...item, username: '' }]);
+
+            expect(await bitwarden.copyField('1', 'username')).toBe(false);
         });
     });
 
     describe('isUnlocked', () => {
         it('returns false by default', () => {
             expect(bitwarden.isUnlocked()).toBe(false);
+        });
+    });
+
+    describe('submitCode', () => {
+        it('never logs the session key or the code', async () => {
+            const child = new EventEmitter();
+            child.stdout = new EventEmitter();
+            child.stderr = Object.assign(new EventEmitter(), { resume: vi.fn() });
+            child.stdin = { write: vi.fn(), end: vi.fn() };
+            child.kill = vi.fn();
+            childProcess.spawn.mockReturnValue(child);
+            const log = vi.spyOn(console, 'log').mockImplementation(() => { });
+
+            const login = bitwarden.login('user@test.com', 'pass');
+            await vi.waitFor(() => expect(childProcess.spawn).toHaveBeenCalled());
+            child.stderr.emit('data', 'Two-step login code:');
+            expect(await login).toEqual({ needsCode: true });
+
+            const submit = bitwarden.submitCode('123456');
+            child.stderr.emit('data', 'Two-step login code: 123456');
+            child.stdout.emit('data', 'SESSION-KEY');
+            child.emit('close', 0);
+            expect(await submit).toBe('SESSION-KEY');
+
+            const logged = log.mock.calls.flat().join(' ');
+            log.mockRestore();
+            expect(logged).not.toContain('SESSION-KEY');
+            expect(logged).not.toContain('123456');
+        });
+    });
+
+    describe('listItems', () => {
+        it('drops the result when the vault is locked meanwhile', async () => {
+            mockBw({ unlock: 'KEY' });
+            await bitwarden.unlock('pass');
+
+            let finishList;
+            childProcess.execFile.mockImplementation((_path, args, _options, callback) => {
+                if (args[0] === 'list') finishList = callback;
+                else callback(null, '', '');
+            });
+
+            const listing = bitwarden.listItems();
+            await bitwarden.lock();
+            finishList(null, '[{"id":"1","name":"Old","type":1}]', '');
+
+            await expect(listing).rejects.toThrow('locked');
+            expect(bitwarden.searchItems('')).toEqual([]);
+        });
+    });
+
+    describe('server', () => {
+        const bwCalls = () => childProcess.execFile.mock.calls.map(([, args]) => args.join(' '));
+
+        function mockLogin() {
+            const child = new EventEmitter();
+            child.stdout = new EventEmitter();
+            child.stderr = new EventEmitter();
+            childProcess.spawn.mockReset().mockImplementation(() => {
+                queueMicrotask(() => {
+                    child.stdout.emit('data', 'KEY');
+                    child.emit('close', 0);
+                });
+                return child;
+            });
+        }
+
+        it('points the CLI at the configured server before login', async () => {
+            mockSettings({ serverUrl: 'https://vault.example.com' });
+            mockBw({ status: '{"serverUrl":null,"status":"unauthenticated"}' });
+            mockLogin();
+
+            await bitwarden.login('user@test.com', 'pass');
+            expect(bwCalls()).toEqual(['status', 'config server https://vault.example.com']);
+        });
+
+        it('skips the config when the server already matches', async () => {
+            mockSettings({ serverUrl: 'https://vault.example.com/' });
+            mockBw({ status: '{"serverUrl":"https://vault.example.com","status":"unauthenticated"}' });
+            mockLogin();
+
+            await bitwarden.login('user@test.com', 'pass');
+            expect(bwCalls()).toEqual(['status']);
+        });
+
+        it('leaves the CLI alone without a server setting', async () => {
+            mockBw();
+            mockLogin();
+
+            await bitwarden.login('user@test.com', 'pass');
+            expect(bwCalls()).toEqual([]);
+        });
+
+        it('does not send credentials when the server cannot be set', async () => {
+            mockSettings({ serverUrl: 'https://vault.example.com' });
+            childProcess.execFile.mockReset().mockImplementation((_path, args, _options, callback) => {
+                if (args[0] === 'config') callback(new Error('failed'), '', 'config failed');
+                else callback(null, '{"serverUrl":null}', '');
+            });
+            mockLogin();
+
+            await expect(bitwarden.login('user@test.com', 'pass')).rejects.toThrow('config failed');
+            expect(childProcess.spawn).not.toHaveBeenCalled();
+        });
+
+        it('logs out before changing the server and resets to the default', async () => {
+            mockBw();
+            await bitwarden.changeServer('');
+            expect(bwCalls()).toEqual(['logout', 'config server https://bitwarden.com']);
         });
     });
 });

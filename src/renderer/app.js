@@ -67,6 +67,8 @@ const settingPwNumbers = document.getElementById('setting-pwnumbers');
 const settingPwSpecial = document.getElementById('setting-pwspecial');
 const settingBwPath = document.getElementById('setting-bwpath');
 const settingServer = document.getElementById('setting-server');
+const settingServerHint = document.getElementById('setting-server-hint');
+const SERVER_HINT = 'Press Enter to apply. Changing the server signs you out.';
 
 let previousState = State.LIST;
 let selectedSettingIndex = 0;
@@ -925,6 +927,8 @@ function populateSettings(s) {
     settingPwSpecial.checked = s.passwordSpecial;
     settingBwPath.value = s.bwPath;
     settingServer.value = s.serverUrl;
+    savedServerUrl = s.serverUrl;
+    showServerHint();
 }
 
 function collectSettings() {
@@ -945,8 +949,32 @@ function collectSettings() {
         passwordNumbers: settingPwNumbers.checked,
         passwordSpecial: settingPwSpecial.checked,
         bwPath: settingBwPath.value.trim() || '/opt/homebrew/bin/bw',
-        serverUrl: settingServer.value.trim(),
+        serverUrl: savedServerUrl,
     };
+}
+
+let savedServerUrl = '';
+
+function showServerHint(error = '') {
+    settingServerHint.textContent = error || SERVER_HINT;
+    settingServerHint.classList.toggle('error', Boolean(error));
+}
+
+async function saveServerUrl() {
+    const url = settingServer.value.trim();
+    if (url === savedServerUrl) {
+        showServerHint();
+        return;
+    }
+
+    if (url && !(URL.canParse(url) && new URL(url).protocol === 'https:')) {
+        showServerHint('Enter a full address that starts with https://');
+        return;
+    }
+
+    showServerHint();
+    savedServerUrl = url;
+    await saveSettings();
 }
 
 async function saveSettings() {
@@ -1006,7 +1034,13 @@ settingShortcut.addEventListener('keydown', (e) => {
 ].forEach((el) => el.addEventListener('change', saveSettings));
 
 let settingsInputTimer = null;
-[settingPwLength, settingBwPath, settingServer].forEach((el) => {
+// Only on Enter: blur also happens when the window hides, and applying a
+// half-typed address would sign the user out.
+settingServer.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') saveServerUrl();
+});
+
+[settingPwLength, settingBwPath].forEach((el) => {
     el.addEventListener('input', () => {
         clearTimeout(settingsInputTimer);
         settingsInputTimer = setTimeout(saveSettings, 500);

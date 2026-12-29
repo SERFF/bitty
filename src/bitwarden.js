@@ -121,7 +121,38 @@ async function getStatus() {
   }
 }
 
-function login(email, password) {
+async function setServer(url) {
+  await runBw(['config', 'server', url || 'https://bitwarden.com']);
+}
+
+async function changeServer(url) {
+  killPendingLogin();
+  await logout();
+  await setServer(url);
+}
+
+// An empty setting leaves the CLI alone, so a server that was configured
+// with `bw config server` outside Bitty keeps working.
+async function ensureServer() {
+  const wanted = settings.get('serverUrl');
+  if (!wanted) return;
+
+  const { serverUrl } = await getStatus();
+  if (normalizeUrl(serverUrl) !== normalizeUrl(wanted)) {
+    await setServer(wanted);
+  }
+}
+
+function normalizeUrl(url) {
+  return (url || 'https://bitwarden.com').replace(/\/+$/, '').toLowerCase();
+}
+
+async function login(email, password) {
+  await ensureServer();
+  return startLogin(email, password);
+}
+
+function startLogin(email, password) {
   return new Promise((resolve, reject) => {
     killPendingLogin();
 
@@ -155,7 +186,6 @@ function login(email, password) {
     child.stderr.on('data', (data) => {
       const chunk = data.toString();
       stderr += chunk;
-      console.log('[Bitty] bw stderr:', chunk.trim());
       const lower = (stderr).toLowerCase();
 
       if (lower.includes('otp') || lower.includes('two-step') || lower.includes('verification') || lower.includes('2fa') || lower.includes('code')) {
@@ -214,19 +244,18 @@ function submitCode(code) {
     }, 30000);
 
     child.stdout.removeAllListeners('data');
+    // The login listener treats any prompt text as a new code request, which
+    // would swallow the session key when bw repeats its prompt.
+    child.stderr.removeAllListeners('data');
+    child.stderr.resume();
     let stdout = pendingLoginProcess.stdout || '';
 
     child.stdout.on('data', (data) => {
       stdout += data.toString();
-      console.log('[Bitty] bw stdout after code:', data.toString().trim());
-    });
-
-    child.stderr.on('data', (data) => {
-      console.log('[Bitty] bw stderr after code:', data.toString().trim());
     });
 
     child.on('close', (exitCode) => {
-      console.log('[Bitty] bw login closed with code:', exitCode, 'stdout:', stdout.trim());
+      console.log('[Bitty] bw login closed with code:', exitCode);
 
       if (exitCode === 0 && stdout.trim()) {
         sessionKey = stdout.trim();
@@ -277,7 +306,14 @@ async function listItems() {
     return cachedItems;
   }
 
+  const listSession = sessionKey;
   const output = await runBw(['list', 'items']);
+
+  // Locking or changing the server meanwhile must not bring items back.
+  if (sessionKey !== listSession) {
+    throw new Error('Vault was locked while loading items');
+  }
+
   const items = JSON.parse(output);
 
   cachedItems = items
@@ -309,8 +345,10 @@ function loadCachedItems(password) {
 }
 
 function searchItems(query) {
+  const limit = settings.get('resultsPerPage');
+
   if (!query) {
-    return cachedItems.slice(0, 50);
+    return cachedItems.slice(0, limit);
   }
 
   const terms = query.toLowerCase().split(/\s+/);
@@ -320,31 +358,35 @@ function searchItems(query) {
       const haystack = `${item.name} ${item.username} ${item.uri}`.toLowerCase();
       return terms.every((term) => haystack.includes(term));
     })
-    .slice(0, 50);
+    .slice(0, limit);
 }
 
 function getItemById(id) {
   return cachedItems.find((item) => item.id === id) || null;
 }
 
-function copyField(id, field) {
+async function copyField(id, field) {
   const item = getItemById(id);
   if (!item) return false;
 
   const value = item[field];
   if (!value) return false;
 
-  clipboard.writeText(value);
+  await clipboard.writeText(value);
 
   if (clipboardTimer) clearTimeout(clipboardTimer);
 
   const clearMs = getClipboardClearMs();
   if (clearMs > 0) {
-    clipboardTimer = setTimeout(() => {
-      if (clipboard.readText() === value) {
-        clipboard.writeText('');
-      }
+    clipboardTimer = setTimeout(async () => {
       clipboardTimer = null;
+      try {
+        if (await clipboard.readText() === value) {
+          await clipboard.writeText('');
+        }
+      } catch (error) {
+        console.error('[Bitty] Clearing the clipboard failed:', error.message);
+      }
     }, clearMs);
   }
 
@@ -397,6 +439,7 @@ function setCachedItems(items) {
 module.exports = {
   getStatus,
   login,
+  changeServer,
   submitCode,
   unlock,
   lock,
