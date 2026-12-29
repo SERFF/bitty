@@ -306,7 +306,14 @@ async function listItems() {
     return cachedItems;
   }
 
+  const listSession = sessionKey;
   const output = await runBw(['list', 'items']);
+
+  // Locking or changing the server meanwhile must not bring items back.
+  if (sessionKey !== listSession) {
+    throw new Error('Vault was locked while loading items');
+  }
+
   const items = JSON.parse(output);
 
   cachedItems = items

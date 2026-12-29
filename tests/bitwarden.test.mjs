@@ -194,6 +194,26 @@ describe('bitwarden', () => {
         });
     });
 
+    describe('listItems', () => {
+        it('drops the result when the vault is locked meanwhile', async () => {
+            mockBw({ unlock: 'KEY' });
+            await bitwarden.unlock('pass');
+
+            let finishList;
+            childProcess.execFile.mockImplementation((_path, args, _options, callback) => {
+                if (args[0] === 'list') finishList = callback;
+                else callback(null, '', '');
+            });
+
+            const listing = bitwarden.listItems();
+            await bitwarden.lock();
+            finishList(null, '[{"id":"1","name":"Old","type":1}]', '');
+
+            await expect(listing).rejects.toThrow('locked');
+            expect(bitwarden.searchItems('')).toEqual([]);
+        });
+    });
+
     describe('server', () => {
         const bwCalls = () => childProcess.execFile.mock.calls.map(([, args]) => args.join(' '));
 
