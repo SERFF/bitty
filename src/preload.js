@@ -29,6 +29,8 @@ contextBridge.exposeInMainWorld('bitty', {
     getSettings: () => ipcRenderer.invoke('settings:get'),
     saveSettings: (settings) => ipcRenderer.invoke('settings:save', settings),
     onShow: (callback) => onChannel('window:show', callback),
+    onHide: (callback) => onChannel('window:hide', callback),
+    onLocked: (callback) => onChannel('vault:locked', callback),
     onOpenSettings: (callback) => onChannel('window:openSettings', callback),
     onSyncComplete: (callback) => onChannel('vault:syncComplete', callback),
     onSyncFailed: (callback) => onChannel('vault:syncFailed', callback),
