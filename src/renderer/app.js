@@ -626,7 +626,8 @@ function showToast(message, isError = false) {
     toast.appendChild(document.createTextNode(message));
     document.body.appendChild(toast);
 
-    setTimeout(() => toast.remove(), isError ? 6000 : 1200);
+    // An error stays until the user does something else, so it can be read.
+    if (!isError) setTimeout(() => toast.remove(), 1200);
 }
 
 function escapeHtml(text) {
@@ -798,7 +799,14 @@ codeInput.addEventListener('keydown', (e) => {
     }
 });
 
+function dismissError() {
+    document.querySelector('.copied-toast.error')?.remove();
+}
+
+document.addEventListener('mousedown', dismissError);
+
 document.addEventListener('keydown', (e) => {
+    if (!['Shift', 'Control', 'Alt', 'Meta'].includes(e.key)) dismissError();
     if (currentState === State.UNLOCK) return;
 
     if (currentState === State.ADD) {
