@@ -7,6 +7,8 @@ const totp = require('./totp');
 const MAX_BW_OUTPUT = 64 * 1024 * 1024;
 // The kinds of items Bitty shows, by the number Bitwarden gives them.
 const ITEM_TYPES = { 1: 'login', 2: 'note', 3: 'card' };
+// Stands in for the id of a login that is not saved yet.
+const NEW_ITEM_ID = 'new';
 const ATTACHMENT_TIMEOUT = 10 * 60 * 1000;
 
 class VaultLockedError extends Error {
@@ -14,6 +16,8 @@ class VaultLockedError extends Error {
     super('The vault was locked in the meantime');
   }
 }
+
+class ItemChangedError extends Error { }
 
 function getBwPath() {
   return settings.get('bwPath');
@@ -471,7 +475,9 @@ function requireItem(id) {
 }
 
 function previewTotp(id, secret) {
-  if (requireItem(id).type !== 'login') throw new Error('Only a login can have a 2FA code');
+  if (id === NEW_ITEM_ID) {
+    if (!isUnlocked()) throw new VaultLockedError();
+  } else if (requireItem(id).type !== 'login') throw new Error('Only a login can have a 2FA code');
 
   const generated = totp.generate(secret);
   if (!generated) throw new Error('This is not a valid 2FA key');
@@ -493,19 +499,73 @@ async function savePendingTotp(id) {
   if (pendingTotp?.id !== id) throw new Error('Scan the QR code again');
 
   const { secret } = pendingTotp;
+  await editItem(id, (item) => {
+    if (item.login?.totp) throw new ItemChangedError('This item already has a 2FA code');
+    item.login = { ...item.login, totp: secret };
+  });
+  pendingTotp = null;
+}
+
+// Changes only what `change` touches, so fields Bitty does not show are kept.
+async function editItem(id, change) {
+  requireSession();
   // Another device may have changed the item since the last sync.
   await sync();
 
   const item = JSON.parse(await runBw(['get', 'item', id]));
-  if (item.login?.totp) {
-    await refreshItems();
-    throw new Error('This item already has a 2FA code');
+  try {
+    change(item);
+  } catch (error) {
+    if (error instanceof ItemChangedError) await refreshItems();
+    throw error;
   }
 
-  item.login = { ...item.login, totp: secret };
   await runBw(['edit', 'item', id], { input: encodeItem(item) });
-  pendingTotp = null;
-  await refreshItems();
+  await refreshAfterSave();
+}
+
+// The change is on the server by now. Reporting an error here would make the
+// user save it a second time.
+async function refreshAfterSave() {
+  try {
+    await refreshItems();
+  } catch (error) {
+    console.error('[Bitty] Loading the list after saving failed:', error.message);
+  }
+}
+
+const EDITABLE_FIELDS = {
+  name: { read: (item) => item.name, write: (item, value) => { item.name = value; } },
+  notes: { read: (item) => item.notes, write: (item, value) => { item.notes = value || null; } },
+  username: { read: (item) => item.login?.username, write: (item, value) => { item.login.username = value || null; } },
+  password: { read: (item) => item.login?.password, write: (item, value) => { item.login.password = value || null; } },
+  uri: { read: (item) => item.login?.uris?.[0]?.uri, write: writeFirstUri },
+};
+
+function writeFirstUri(item, uri) {
+  const [first, ...others] = item.login.uris || [];
+  item.login.uris = uri ? [{ match: null, ...first, uri }, ...others] : others;
+}
+
+// `changes` holds { from, to } for each field the user changed.
+async function updateLogin(id, changes) {
+  if (requireItem(id).type !== 'login') throw new Error('Only a login can be edited');
+
+  const entries = Object.entries(changes);
+  for (const [field, { to }] of entries) {
+    if (!Object.hasOwn(EDITABLE_FIELDS, field) || typeof to !== 'string') throw new Error('Invalid field');
+  }
+
+  await editItem(id, (item) => {
+    item.login = item.login || {};
+    for (const [field, { from, to }] of entries) {
+      const { read, write } = EDITABLE_FIELDS[field];
+      if ((read(item) || '') !== from) {
+        throw new ItemChangedError(`The ${field === 'uri' ? 'URL' : field} was changed on another device. Press Esc and try again.`);
+      }
+      write(item, to);
+    }
+  });
 }
 
 function encodeItem(item) {
@@ -558,7 +618,10 @@ async function copyField(id, field) {
   return true;
 }
 
-async function createItem({ name, username, password, uri, notes }) {
+async function createItem({ name, username, password, uri, notes, withTotp }) {
+  requireSession();
+  if (withTotp && pendingTotp?.id !== NEW_ITEM_ID) throw new Error('Scan the QR code again');
+
   const itemJson = {
     type: 1,
     name,
@@ -567,19 +630,13 @@ async function createItem({ name, username, password, uri, notes }) {
       username: username || null,
       password: password || null,
       uris: uri ? [{ uri, match: null }] : [],
+      totp: withTotp ? pendingTotp.secret : null,
     },
   };
 
-  requireSession();
   await runBw(['create', 'item'], { input: encodeItem(itemJson) });
-
-  // The item is on the server now. Reporting an error here would make the user
-  // save it a second time.
-  try {
-    await refreshItems();
-  } catch (error) {
-    console.error('[Bitty] Loading the list after creating an item failed:', error.message);
-  }
+  if (withTotp) pendingTotp = null;
+  await refreshAfterSave();
 }
 
 async function generatePassword({ length = 20, uppercase = true, lowercase = true, numbers = true, special = true } = {}) {
@@ -631,6 +688,7 @@ module.exports = {
   addAttachment,
   copyField,
   createItem,
+  updateLogin,
   generatePassword,
   clearCache,
   setCachedItems,

@@ -34,7 +34,7 @@
 - ⏱️ **2FA codes** — See the live code in the list and copy it with `Ctrl + T`; add one by selecting its QR code on your screen
 - 📎 **Attachments** — Save attachments to Downloads and add new ones
 - 🔑 **Password generator** — Generate strong passwords with configurable options
-- ➕ **Quick add** — Create new vault entries without leaving the app
+- ➕ **Add and edit** — Create logins, with their 2FA code, and change them without leaving the app
 - 🔄 **Vault sync** — Sync your vault on demand from the tray menu
 - 🚀 **Launch at login** — Optionally start Bitty when you log in
 - 🌗 **Light and dark theme** — Follows macOS, or pick one yourself
@@ -98,11 +98,17 @@ To add a code to a login, press `Ctrl + T` on it. Bitty first looks at your clip
 
 Reading the QR code from the screen needs the macOS **Screen Recording** permission. Bitty asks for it the first time; reopen Bitty after you allow it. Without it, use the clipboard instead. To replace an existing code, use Bitwarden itself.
 
+For a new login, press `Ctrl + T` in the form. The code is saved together with the login.
+
+### Editing a login
+
+Press `Ctrl + E` on a login to change its name, username, password, URL, or notes, and `Ctrl + S` to save. Bitty only sends the fields you changed, and stops if another device changed the same field. Bitwarden keeps the old password in the password history. If a login has more than one URL, you edit the first one.
+
 ### Notes and cards
 
 Secure notes and cards are in the same list as your logins. The number and security code of a card are masked; press `Space` to show one. After you copy the card number, the expiry date is selected the next time you open Bitty, and then the security code.
 
-Identities and SSH keys are not shown. `Ctrl + N` creates logins only.
+Identities and SSH keys are not shown. You can create and edit logins only.
 
 ### Attachments
 
@@ -136,6 +142,7 @@ On first launch (or after your session expires), Bitty will prompt you to log in
 | `↑` `↓` | Navigate results |
 | `Enter` / `→` | View item details |
 | `Ctrl + T` | Copy the 2FA code, or add one |
+| `Ctrl + E` | Edit the login |
 | `Ctrl + N` | Create new login |
 | `Cmd + ,` | Open Settings |
 | `Esc` | Close window |
@@ -147,15 +154,17 @@ On first launch (or after your session expires), Bitty will prompt you to log in
 | `↑` `↓` | Navigate fields |
 | `Enter` | Copy the field, open the URL, or save the attachment |
 | `Ctrl + T` | Copy the 2FA code, or add one |
+| `Ctrl + E` | Edit the login |
 | `Space` | Show or hide the password, card number, or security code |
 | `←` / `Esc` | Back to list |
 
-### New Login View
+### New and Edit Login View
 
 | Shortcut | Action |
 |---|---|
 | `Ctrl + S` | Save item |
 | `Ctrl + G` | Generate password |
+| `Ctrl + T` | Add a 2FA code (new login only) |
 | `Tab` | Next field |
 | `Esc` | Cancel |
 

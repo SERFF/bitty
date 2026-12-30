@@ -69,7 +69,7 @@ describe('vault', () => {
         await bitty.page.keyboard.press('Control+s');
         await bitty.page.waitForSelector('#search-view:not(.hidden)');
 
-        expect(bitty.itemNames().filter((name) => name === 'Once')).toHaveLength(1);
+        expect(bitty.items().filter(({ name }) => name === 'Once')).toHaveLength(1);
         expect(await bitty.page.locator('.result-item').count()).toBe(2);
     });
 });

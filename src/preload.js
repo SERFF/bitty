@@ -23,6 +23,7 @@ contextBridge.exposeInMainWorld('bitty', {
     lock: () => ipcRenderer.invoke('vault:lock'),
     syncVault: () => ipcRenderer.invoke('vault:sync'),
     createItem: (data) => ipcRenderer.invoke('vault:create', data),
+    updateItem: (id, changes) => ipcRenderer.invoke('vault:update', id, changes),
     generatePassword: (options) => ipcRenderer.invoke('vault:generatePassword', options),
     openUrl: (url) => ipcRenderer.invoke('shell:openUrl', url),
     dismiss: () => ipcRenderer.invoke('window:dismiss'),
