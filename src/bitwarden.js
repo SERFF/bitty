@@ -33,6 +33,9 @@ let openFromCache = false;
 // Goes up with every lock, so work that started earlier can tell it is too late.
 let lockCount = 0;
 let cachedItems = [];
+// The same items as `bw` gave them, by id. An edit needs the fields Bitty does
+// not show as well.
+let rawItems = new Map();
 let pendingLoginProcess = null;
 let clipboardTimer = null;
 let pendingTotp = null;
@@ -126,6 +129,7 @@ function closeVault() {
   sessionKey = null;
   openFromCache = false;
   cachedItems = [];
+  rawItems.clear();
   pendingTotp = null;
   vaultCache.clearEncryptionKey();
 }
@@ -408,13 +412,50 @@ async function refreshItems() {
     throw new VaultLockedError();
   }
 
-  cachedItems = JSON.parse(output)
-    .filter((item) => ITEM_TYPES[item.type])
-    .map(toItem);
+  const items = JSON.parse(output).filter((item) => ITEM_TYPES[item.type]);
+  rawItems = new Map(items.map((item) => [item.id, item]));
+  cachedItems = items.map(toItem);
 
   vaultCache.save(cachedItems);
 
   return cachedItems;
+}
+
+const nameCollator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+
+// Puts what `bw` printed after saving an item in the list. That saves loading
+// the whole vault again, which takes seconds.
+async function storeSavedItem(output, saveSession) {
+  // Locking meanwhile already cleared the list.
+  if (sessionKey !== saveSession) return;
+
+  const raw = parseItem(output);
+  if (!raw) {
+    await refreshAfterSave();
+    return;
+  }
+
+  const item = toItem(raw);
+  rawItems.set(raw.id, raw);
+
+  const index = cachedItems.findIndex(({ id }) => id === raw.id);
+  if (cachedItems[index]?.name === item.name) {
+    cachedItems = cachedItems.with(index, item);
+  } else {
+    const others = cachedItems.filter(({ id }) => id !== raw.id);
+    const next = others.findIndex(({ name }) => nameCollator.compare(name, item.name) > 0);
+    cachedItems = others.toSpliced(next < 0 ? others.length : next, 0, item);
+  }
+  vaultCache.save(cachedItems);
+}
+
+function parseItem(output) {
+  try {
+    const raw = JSON.parse(output);
+    return raw?.id && ITEM_TYPES[raw.type] ? raw : null;
+  } catch (_) {
+    return null;
+  }
 }
 
 function loadCachedItems(password) {
@@ -510,19 +551,32 @@ async function savePendingTotp(id) {
 // Changes only what `change` touches, so fields Bitty does not show are kept.
 async function editItem(id, change) {
   requireSession();
-  // Another device may have changed the item since the last sync.
-  await sync();
+  if (!rawItems.has(id)) await refreshItems();
 
-  const item = JSON.parse(await runBw(['get', 'item', id]));
   try {
-    change(item);
+    await sendEdit(id, change);
   } catch (error) {
-    if (error instanceof ItemChangedError) await refreshItems();
-    throw error;
-  }
+    // The item carries its revision date, so the server refuses the edit when
+    // another device changed the item since the last sync.
+    if (!/out of date/i.test(error.message)) throw error;
 
-  await runBw(['edit', 'item', id], { input: encodeItem(item) });
-  await refreshAfterSave();
+    console.log('[Bitty] The item changed on another device, syncing first...');
+    await sync();
+    await refreshItems();
+    await sendEdit(id, change);
+  }
+}
+
+async function sendEdit(id, change) {
+  const raw = rawItems.get(id);
+  if (!raw) throw new Error('Item not found');
+
+  const item = structuredClone(raw);
+  change(item);
+
+  const saveSession = sessionKey;
+  const output = await runBw(['edit', 'item', id], { input: encodeItem(item) });
+  await storeSavedItem(output, saveSession);
 }
 
 // The change is on the server by now. Reporting an error here would make the
@@ -583,14 +637,14 @@ async function updateLogin(id, changes, withTotp = false) {
 async function deleteItem(id) {
   requireSession();
   requireItem(id);
+  const deleteSession = sessionKey;
   await runBw(['delete', 'item', id]);
 
   // Locking meanwhile already cleared the list.
-  if (sessionKey) {
-    cachedItems = cachedItems.filter((item) => item.id !== id);
-    vaultCache.save(cachedItems);
-  }
-  await refreshAfterSave();
+  if (sessionKey !== deleteSession) return;
+  rawItems.delete(id);
+  cachedItems = cachedItems.filter((item) => item.id !== id);
+  vaultCache.save(cachedItems);
 }
 
 function encodeItem(item) {
@@ -608,11 +662,12 @@ async function downloadAttachment(id, attachmentId, outputPath) {
 async function addAttachment(id, filePath) {
   requireSession();
   requireItem(id);
-  await runBw(
+  const saveSession = sessionKey;
+  const output = await runBw(
     ['create', 'attachment', '--file', filePath, '--itemid', id],
     { timeout: ATTACHMENT_TIMEOUT }
   );
-  await refreshItems();
+  await storeSavedItem(output, saveSession);
 }
 
 async function copyField(id, field) {
@@ -659,9 +714,10 @@ async function createItem({ name, username, password, uri, notes, withTotp }) {
     },
   };
 
-  await runBw(['create', 'item'], { input: encodeItem(itemJson) });
+  const saveSession = sessionKey;
+  const output = await runBw(['create', 'item'], { input: encodeItem(itemJson) });
   if (withTotp) pendingTotp = null;
-  await refreshAfterSave();
+  await storeSavedItem(output, saveSession);
 }
 
 async function generatePassword({ length = 20, uppercase = true, lowercase = true, numbers = true, special = true } = {}) {
@@ -678,6 +734,7 @@ async function generatePassword({ length = 20, uppercase = true, lowercase = tru
 
 function clearCache() {
   cachedItems = [];
+  rawItems.clear();
 }
 
 function isUnlocked() {

@@ -38,7 +38,7 @@ describe('login form', () => {
         await page.keyboard.press('Control+s');
         await page.waitForSelector('text=Changes saved');
 
-        expect(saved('Shop')).toEqual({ ...SHOP, login: { ...SHOP.login, password: 'new-password' } });
+        expect(saved('Shop')).toEqual({ ...SHOP, revisionDate: expect.any(String), login: { ...SHOP.login, password: 'new-password' } });
         await page.waitForSelector('#detail-panel:not(.hidden)');
         await page.waitForFunction(() => currentItem.password === 'new-password');
     });
@@ -76,11 +76,20 @@ describe('login form', () => {
     it('does not overwrite a change from another device', async () => {
         const page = await editShop();
         await page.fill('#add-password', 'mine');
-        bitty.setItems([{ ...SHOP, login: { ...SHOP.login, password: 'theirs' } }]);
+        bitty.setItems([{ ...SHOP, revisionDate: 'later', login: { ...SHOP.login, password: 'theirs' } }]);
         await page.keyboard.press('Control+s');
         await page.waitForSelector('text=changed on another device');
         expect(saved('Shop').login.password).toBe('theirs');
         expect(await page.inputValue('#add-password')).toBe('mine');
+    });
+
+    it('keeps a change another device made to another field', async () => {
+        const page = await editShop();
+        await page.fill('#add-password', 'mine');
+        bitty.setItems([{ ...SHOP, revisionDate: 'later', notes: 'theirs' }]);
+        await page.keyboard.press('Control+s');
+        await page.waitForSelector('text=Changes saved');
+        expect(saved('Shop')).toMatchObject({ notes: 'theirs', login: { password: 'mine' } });
     });
 
     it('creates a login with the 2FA key that was copied', async () => {
@@ -126,7 +135,7 @@ describe('login form', () => {
 
         await page.keyboard.press('Control+s');
         await page.waitForSelector('text=Changes saved');
-        expect(saved('Shop')).toEqual({ ...SHOP, login: { ...SHOP.login, totp: NEW_KEY } });
+        expect(saved('Shop')).toEqual({ ...SHOP, revisionDate: expect.any(String), login: { ...SHOP.login, totp: NEW_KEY } });
     });
 
     it('keeps the 2FA code when you cancel', async () => {

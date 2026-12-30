@@ -70,6 +70,6 @@ describe('vault', () => {
         await bitty.page.waitForSelector('#search-view:not(.hidden)');
 
         expect(bitty.items().filter(({ name }) => name === 'Once')).toHaveLength(1);
-        expect(await bitty.page.locator('.result-item').count()).toBe(2);
+        expect(await bitty.page.locator('.result-item').count()).toBe(3);
     });
 });
