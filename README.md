@@ -94,7 +94,7 @@ Logins with an authenticator key show their live code in the list. Press `Ctrl +
 
 To add a code to a login, press `Ctrl + T` on it. Bitty first looks at your clipboard for a setup key or a screenshot of a QR code. If there is none, drag a rectangle around the QR code on your screen. Bitty shows the new code; press `Enter` to save it or `Esc` to cancel.
 
-Reading the QR code from the screen needs the macOS **Screen Recording** permission. Without it, use the clipboard instead. To replace an existing code, use Bitwarden itself.
+Reading the QR code from the screen needs the macOS **Screen Recording** permission. Bitty asks for it the first time; reopen Bitty after you allow it. Without it, use the clipboard instead. To replace an existing code, use Bitwarden itself.
 
 ### Attachments
 
@@ -236,6 +236,7 @@ bitty/
 │   ├── bitwarden.test.mjs   # Bitwarden module tests
 │   ├── settings.test.mjs    # Settings validation tests
 │   ├── totp.test.mjs        # 2FA code tests
+│   ├── totpScan.test.mjs    # QR code scan tests
 │   └── vaultCache.test.mjs  # Vault cache encryption tests
 ├── vitest.config.mjs
 ├── package.json

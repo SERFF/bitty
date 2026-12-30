@@ -394,7 +394,10 @@ function registerIpcHandlers() {
             let secret = skipClipboard === true ? null : await totpScan.readClipboard();
             const fromClipboard = Boolean(secret);
 
-            if (!secret) secret = await withWindowHidden(() => totpScan.readScreen());
+            if (!secret) {
+                totpScan.requireScreenAccess();
+                secret = await withWindowHidden(() => totpScan.readScreen());
+            }
             return { success: true, fromClipboard, ...bitwarden.previewTotp(id, secret) };
         } catch (error) {
             console.error('[Bitty] Adding a 2FA code failed:', error.message);
