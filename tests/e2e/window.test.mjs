@@ -9,8 +9,6 @@ describe('window', () => {
     async function reopen() {
         await bitty.hide();
         await bitty.show();
-        // The window restores its focus 50 ms after it opens.
-        await new Promise((resolve) => setTimeout(resolve, 300));
     }
 
     async function startUnlocked(options) {

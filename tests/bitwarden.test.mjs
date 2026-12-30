@@ -337,6 +337,54 @@ describe('bitwarden', () => {
         });
     });
 
+    describe('notes and cards', () => {
+        const card = {
+            id: 'c', type: 3, name: 'Bank',
+            card: { brand: 'Visa', cardholderName: 'A. Tester', number: '4111 1111 1111 1234', expMonth: '3', expYear: '2029', code: '987' },
+        };
+
+        async function load(...rawItems) {
+            mockBw({ list: JSON.stringify(rawItems) });
+            bitwarden.clearCache();
+            return bitwarden.listItems();
+        }
+
+        it('loads logins, notes and cards, and skips other kinds', async () => {
+            const items = await load(
+                { id: 'l', type: 1, name: 'Login' },
+                { id: 'n', type: 2, name: 'Note', notes: 'text' },
+                card,
+                { id: 'i', type: 4, name: 'Identity' },
+                { id: 's', type: 5, name: 'SSH key' },
+            );
+            expect(items.map(({ id, type }) => [id, type])).toEqual([['l', 'login'], ['n', 'note'], ['c', 'card']]);
+            expect(items[2]).toMatchObject({ number: '4111 1111 1111 1234', expiry: '03/29', code: '987', cardholder: 'A. Tester' });
+        });
+
+        it('copes with a card that is not filled in', async () => {
+            const [item] = await load({ id: 'e', type: 3, name: 'Empty', card: { brand: null, number: null, expMonth: null, expYear: null } });
+            expect(item.expiry).toBe('');
+            expect(bitwarden.toPublicItem(item).subtitle).toBe('Card');
+        });
+
+        it('shows the last digits of a card and nothing of a note in the list', async () => {
+            const [note, bank] = await load({ id: 'n', type: 2, name: 'Codes', notes: 'secret text' }, card);
+            expect(bitwarden.toPublicItem(note).subtitle).toBe('Note');
+            expect(bitwarden.toPublicItem(bank).subtitle).toBe('Visa •••• 1234');
+        });
+
+        it('finds a card by brand or last digits, not by its full number', async () => {
+            await load(card);
+            expect(bitwarden.searchItems('visa 1234')).toHaveLength(1);
+            expect(bitwarden.searchItems('4111')).toHaveLength(0);
+        });
+
+        it('does not accept a 2FA code for a note', async () => {
+            await load({ id: 'n', type: 2, name: 'Note' });
+            expect(() => bitwarden.previewTotp('n', SECRET)).toThrow('Only a login');
+        });
+    });
+
     describe('server', () => {
         const bwCalls = () => childProcess.execFile.mock.calls.map(([, args]) => args.join(' '));
 
