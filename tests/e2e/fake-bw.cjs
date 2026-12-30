@@ -65,6 +65,10 @@ async function main() {
             }
             fs.writeFileSync(option('--output'), `content of ${objectId}`);
             return;
+        case 'delete':
+            if (has('delete-fails')) fail('You do not have permission to delete this item.');
+            fs.writeFileSync(file('items.json'), JSON.stringify(readItems().filter(({ id }) => id !== objectId)));
+            return;
         case 'edit': {
             const item = JSON.parse(Buffer.from(await readStdin(), 'base64').toString());
             fs.writeFileSync(file('items.json'), JSON.stringify(readItems().map((old) => (old.id === item.id ? item : old))));

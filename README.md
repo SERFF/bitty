@@ -96,7 +96,7 @@ Logins with an authenticator key show their live code in the list. Press `Ctrl +
 
 To add a code to a login, press `Ctrl + T` on it. Bitty first looks at your clipboard for a setup key or a screenshot of a QR code. If there is none, drag a rectangle around the QR code on your screen. Bitty shows the new code; press `Enter` to save it or `Esc` to cancel.
 
-Reading the QR code from the screen needs the macOS **Screen Recording** permission. Bitty asks for it the first time; reopen Bitty after you allow it. Without it, use the clipboard instead. To replace an existing code, use Bitwarden itself.
+Reading the QR code from the screen needs the macOS **Screen Recording** permission. Bitty asks for it the first time; reopen Bitty after you allow it. Without it, use the clipboard instead. To replace an existing code, press `Ctrl + E` on the login and then `Ctrl + T`. The new code is only saved when you press `Ctrl + S`; the old key is gone after that.
 
 For a new login, press `Ctrl + T` in the form. The code is saved together with the login.
 
@@ -104,11 +104,15 @@ For a new login, press `Ctrl + T` in the form. The code is saved together with t
 
 Press `Ctrl + E` on a login to change its name, username, password, URL, or notes, and `Ctrl + S` to save. Bitty only sends the fields you changed, and stops if another device changed the same field. Bitwarden keeps the old password in the password history. If a login has more than one URL, you edit the first one.
 
+### Deleting an item
+
+Open the item, press `Cmd + ⌫` (or choose **Move to trash…** at the bottom), and confirm with `Enter`. The item goes to the trash of Bitwarden, where you can restore it. Bitty does not show the trash.
+
 ### Notes and cards
 
 Secure notes and cards are in the same list as your logins. The number and security code of a card are masked; press `Space` to show one. After you copy the card number, the expiry date is selected the next time you open Bitty, and then the security code.
 
-Identities and SSH keys are not shown. You can create and edit logins only.
+Identities and SSH keys are not shown. You can delete them, but create and edit logins only.
 
 ### Attachments
 
@@ -155,6 +159,7 @@ On first launch (or after your session expires), Bitty will prompt you to log in
 | `Enter` | Copy the field, open the URL, or save the attachment |
 | `Ctrl + T` | Copy the 2FA code, or add one |
 | `Ctrl + E` | Edit the login |
+| `Cmd + ⌫` | Move the item to the trash |
 | `Space` | Show or hide the password, card number, or security code |
 | `←` / `Esc` | Back to list |
 
@@ -164,7 +169,7 @@ On first launch (or after your session expires), Bitty will prompt you to log in
 |---|---|
 | `Ctrl + S` | Save item |
 | `Ctrl + G` | Generate password |
-| `Ctrl + T` | Add a 2FA code (new login only) |
+| `Ctrl + T` | Add or replace the 2FA code |
 | `Tab` | Next field |
 | `Esc` | Cancel |
 

@@ -418,6 +418,12 @@ body {
   color: var(--text-secondary);
 }
 
+.field-value.danger {
+  font-family: var(--font);
+  color: var(--danger);
+  white-space: normal;
+}
+
 .field-value.action {
   font-family: var(--font);
   color: var(--accent);

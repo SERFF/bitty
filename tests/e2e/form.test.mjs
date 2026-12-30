@@ -114,4 +114,30 @@ describe('login form', () => {
         await page.waitForSelector('text=Item created');
         expect(saved('Plain').login.totp).toBe(null);
     });
+
+    it('replaces the 2FA code of a login after saving', async () => {
+        const page = await editShop();
+        const NEW_KEY = 'JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP';
+        await page.waitForSelector('#add-totp .totp.live');
+        await setClipboard(NEW_KEY);
+        await page.keyboard.press('Control+t');
+        await page.waitForSelector('text=replaces the old one when you save');
+        expect(saved('Shop').login.totp).toBe(KEY);
+
+        await page.keyboard.press('Control+s');
+        await page.waitForSelector('text=Changes saved');
+        expect(saved('Shop')).toEqual({ ...SHOP, login: { ...SHOP.login, totp: NEW_KEY } });
+    });
+
+    it('keeps the 2FA code when you cancel', async () => {
+        const page = await editShop();
+        await setClipboard('JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP');
+        await page.keyboard.press('Control+t');
+        await page.waitForSelector('text=replaces the old one when you save');
+        await page.keyboard.press('Escape');
+        await page.keyboard.press('Control+e');
+        await page.keyboard.press('Control+s');
+        await page.waitForSelector('#detail-panel:not(.hidden)');
+        expect(bitty.calls()).not.toContain('edit');
+    });
 });
