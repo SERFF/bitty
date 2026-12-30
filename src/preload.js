@@ -31,5 +31,6 @@ contextBridge.exposeInMainWorld('bitty', {
     onShow: (callback) => onChannel('window:show', callback),
     onOpenSettings: (callback) => onChannel('window:openSettings', callback),
     onSyncComplete: (callback) => onChannel('vault:syncComplete', callback),
+    onSyncFailed: (callback) => onChannel('vault:syncFailed', callback),
     onUnlockFailed: (callback) => onChannel('vault:unlockFailed', callback),
 });

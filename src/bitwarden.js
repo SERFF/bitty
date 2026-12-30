@@ -7,6 +7,12 @@ const totp = require('./totp');
 const MAX_BW_OUTPUT = 64 * 1024 * 1024;
 const ATTACHMENT_TIMEOUT = 10 * 60 * 1000;
 
+class VaultLockedError extends Error {
+  constructor() {
+    super('The vault was locked in the meantime');
+  }
+}
+
 function getBwPath() {
   return settings.get('bwPath');
 }
@@ -16,6 +22,10 @@ function getClipboardClearMs() {
 }
 
 let sessionKey = null;
+// The items came from the cache; the CLI is still unlocking in the background.
+let openFromCache = false;
+// Goes up with every lock, so work that started earlier can tell it is too late.
+let lockCount = 0;
 let cachedItems = [];
 let pendingLoginProcess = null;
 let clipboardTimer = null;
@@ -104,14 +114,27 @@ function runBwInteractive(args, envOverride = null) {
   });
 }
 
+// Forgets everything that is in memory. Works without the CLI.
+function closeVault() {
+  lockCount++;
+  sessionKey = null;
+  openFromCache = false;
+  cachedItems = [];
+  pendingTotp = null;
+  vaultCache.clearEncryptionKey();
+}
+
+function openVault(key, lockCountAtStart) {
+  if (lockCount !== lockCountAtStart) throw new VaultLockedError();
+  sessionKey = key;
+  openFromCache = false;
+}
+
 async function logout() {
   try {
     await runBw(['logout']);
   } catch (_) { }
-  sessionKey = null;
-  cachedItems = [];
-  pendingTotp = null;
-  vaultCache.clearEncryptionKey();
+  closeVault();
   vaultCache.clear();
   vaultCache.clearPasswordHash();
 }
@@ -121,9 +144,8 @@ async function getStatus() {
     const output = await runBw(['status']);
     return JSON.parse(output);
   } catch (error) {
-    const msg = error.message.toLowerCase();
-
-    if (msg.includes('not the expected type') || msg.includes('key') || msg.includes('corrupt')) {
+    // Logging out also wipes the cache, so only do it when the CLI data is broken.
+    if (/not the expected type|corrupt/i.test(error.message)) {
       console.log('[Bitty] Corrupted CLI state detected, resetting with logout...');
       await logout();
       return { status: 'unauthenticated' };
@@ -168,6 +190,7 @@ function startLogin(email, password) {
   return new Promise((resolve, reject) => {
     killPendingLogin();
 
+    const lockCountAtStart = lockCount;
     const env = { ...process.env, BW_PASSWORD: password };
     const child = spawn(getBwPath(), ['login', email, '--passwordenv', 'BW_PASSWORD', '--raw'], {
       env,
@@ -216,8 +239,12 @@ function startLogin(email, password) {
       pendingLoginProcess = null;
 
       if (code === 0 && stdout.trim()) {
-        sessionKey = stdout.trim();
-        settle(resolve, { sessionKey });
+        try {
+          openVault(stdout.trim(), lockCountAtStart);
+          settle(resolve, { sessionKey });
+        } catch (error) {
+          settle(reject, error);
+        }
         return;
       }
 
@@ -240,6 +267,7 @@ function submitCode(code) {
     }
 
     const { child } = pendingLoginProcess;
+    const lockCountAtStart = lockCount;
     let settled = false;
 
     const settle = (fn, value) => {
@@ -270,8 +298,12 @@ function submitCode(code) {
       console.log('[Bitty] bw login closed with code:', exitCode);
 
       if (exitCode === 0 && stdout.trim()) {
-        sessionKey = stdout.trim();
-        settle(resolve, sessionKey);
+        try {
+          openVault(stdout.trim(), lockCountAtStart);
+          settle(resolve, sessionKey);
+        } catch (error) {
+          settle(reject, error);
+        }
         return;
       }
 
@@ -294,19 +326,17 @@ function killPendingLogin() {
 }
 
 async function unlock(password) {
+  const lockCountAtStart = lockCount;
   const output = await runBw(
     ['unlock', '--passwordenv', 'BW_PASSWORD', '--raw'],
     { env: { ...process.env, BW_PASSWORD: password } }
   );
-  sessionKey = output;
+  openVault(output, lockCountAtStart);
   return sessionKey;
 }
 
 function lock() {
-  sessionKey = null;
-  cachedItems = [];
-  pendingTotp = null;
-  vaultCache.clearEncryptionKey();
+  closeVault();
   return runBw(['lock']);
 }
 
@@ -329,7 +359,7 @@ async function refreshItems() {
 
   // Locking or changing the server meanwhile must not bring items back.
   if (sessionKey !== listSession) {
-    throw new Error('Vault was locked while loading items');
+    throw new VaultLockedError();
   }
 
   const items = JSON.parse(output);
@@ -361,6 +391,7 @@ function loadCachedItems(password) {
   }
 
   cachedItems = items;
+  openFromCache = true;
   return true;
 }
 
@@ -508,10 +539,16 @@ async function createItem({ name, username, password, uri, notes }) {
     },
   };
 
+  requireSession();
   await runBw(['create', 'item'], { input: encodeItem(itemJson) });
-  cachedItems = [];
-  await sync();
-  await listItems();
+
+  // The item is on the server now. Reporting an error here would make the user
+  // save it a second time.
+  try {
+    await refreshItems();
+  } catch (error) {
+    console.error('[Bitty] Loading the list after creating an item failed:', error.message);
+  }
 }
 
 async function generatePassword({ length = 20, uppercase = true, lowercase = true, numbers = true, special = true } = {}) {
@@ -531,7 +568,7 @@ function clearCache() {
 }
 
 function isUnlocked() {
-  return sessionKey !== null;
+  return sessionKey !== null || openFromCache;
 }
 
 function setCachedItems(items) {
@@ -539,6 +576,9 @@ function setCachedItems(items) {
 }
 
 module.exports = {
+  VaultLockedError,
+  closeVault,
+  refreshItems,
   getStatus,
   login,
   changeServer,

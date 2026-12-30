@@ -88,6 +88,8 @@ npm run build
 5. **Pick a field** with the arrow keys and press `Enter` to copy it, or `←` to go back
 6. The window auto-dismisses after copying, and focus returns to your previous app
 
+Without a connection to your server, Bitty opens with the logins from the last sync and shows **Not synced** at the bottom.
+
 ### 2FA codes
 
 Logins with an authenticator key show their live code in the list. Press `Ctrl + T` to copy it. After you copy a password from the detail view, the 2FA code is already selected the next time you open Bitty: press `Ctrl + Space`, then `Enter`.
@@ -156,7 +158,7 @@ On first launch (or after your session expires), Bitty will prompt you to log in
 Click the menu bar icon for additional options:
 
 - **Show** — Open the search window
-- **Sync Vault** — Pull latest changes from Bitwarden
+- **Sync Vault** — Pull latest changes from Bitwarden (the vault must be unlocked)
 - **Settings…** — Open Settings (the vault must be unlocked)
 - **Lock Vault** — Immediately lock the vault
 - **Quit** — Exit Bitty
@@ -237,7 +239,8 @@ bitty/
 │   ├── settings.test.mjs    # Settings validation tests
 │   ├── totp.test.mjs        # 2FA code tests
 │   ├── totpScan.test.mjs    # QR code scan tests
-│   └── vaultCache.test.mjs  # Vault cache encryption tests
+│   ├── vaultCache.test.mjs  # Vault cache encryption tests
+│   └── e2e/                 # Tests that run the real app with a fake bw
 ├── vitest.config.mjs
 ├── package.json
 └── README.md
@@ -259,6 +262,14 @@ The app will launch and appear in your menu bar. Press `Ctrl + Space` to open th
 ```bash
 npm test
 ```
+
+The end-to-end tests start the real app with a fake `bw` and an empty profile, so they never touch your own vault:
+
+```bash
+npm run test:e2e
+```
+
+Bitty opens on your screen while they run.
 
 ### Building for distribution
 

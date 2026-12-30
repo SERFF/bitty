@@ -1099,7 +1099,10 @@ async function init() {
 
     const statusResult = await window.bitty.getStatus();
 
-    if (!statusResult.success || statusResult.status.status === 'unauthenticated') {
+    if (!statusResult.success) {
+        switchState(State.UNLOCK, { needsLogin: false });
+        statusMessage.textContent = statusResult.error;
+    } else if (statusResult.status.status === 'unauthenticated') {
         switchState(State.UNLOCK, { needsLogin: true });
     } else if (!statusResult.unlocked) {
         switchState(State.UNLOCK, { needsLogin: false });
@@ -1354,6 +1357,10 @@ window.bitty.onSyncComplete(async () => {
         statusIndicator.innerHTML = '<span class="status-dot"></span> Unlocked';
         showToast('Vault synced');
     }
+});
+
+window.bitty.onSyncFailed(() => {
+    statusIndicator.innerHTML = '<span class="status-dot offline"></span> Not synced';
 });
 
 window.bitty.onUnlockFailed(() => {

@@ -237,11 +237,49 @@ describe('bitwarden', () => {
     describe('createItem', () => {
         it('does not put the password in the command arguments', async () => {
             const calls = mockVault({ id: '1', type: 1, name: 'New' });
+            await bitwarden.unlock('pw');
             await bitwarden.createItem({ name: 'New', password: 'hunter2' });
+            await bitwarden.lock();
 
             const create = calls.find(({ args }) => args[0] === 'create');
             expect(create.args).toEqual(['create', 'item']);
             expect(JSON.parse(Buffer.from(create.input, 'base64').toString()).login.password).toBe('hunter2');
+        });
+    });
+
+    describe('getStatus', () => {
+        function failStatus(message) {
+            const calls = [];
+            childProcess.execFile.mockReset().mockImplementation((_path, args, _options, callback) => {
+                calls.push(args[0]);
+                callback(args[0] === 'status' ? new Error('failed') : null, '', message);
+            });
+            return calls;
+        }
+
+        it('does not sign out on an error that only mentions a key', async () => {
+            const calls = failStatus('Could not read the keychain');
+            await expect(bitwarden.getStatus()).rejects.toThrow('keychain');
+            expect(calls).toEqual(['status']);
+        });
+
+        it('signs out when the CLI data is broken', async () => {
+            vi.spyOn(console, 'log').mockImplementation(() => { });
+            const calls = failStatus('The provided key is not the expected type');
+            expect(await bitwarden.getStatus()).toEqual({ status: 'unauthenticated' });
+            expect(calls).toEqual(['status', 'logout']);
+        });
+    });
+
+    describe('unlock', () => {
+        it('stays locked when the vault is locked before the CLI is done', async () => {
+            mockVault({ id: '1', type: 1, name: 'Item' });
+            const unlocking = bitwarden.unlock('pw');
+            const locking = bitwarden.lock();
+
+            await expect(unlocking).rejects.toThrow(bitwarden.VaultLockedError);
+            await locking;
+            expect(bitwarden.isUnlocked()).toBe(false);
         });
     });
 
