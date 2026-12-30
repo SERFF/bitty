@@ -110,6 +110,10 @@ function createWindow() {
         }
     });
 
+    mainWindow.on('hide', () => {
+        mainWindow.webContents.send('window:hide');
+    });
+
     mainWindow.on('blur', () => {
         hideWindow();
     });
@@ -132,13 +136,15 @@ function resetAutoLockTimer() {
 async function lockVault() {
     if (autoLockTimer) clearTimeout(autoLockTimer);
 
+    const locking = bitwarden.lock();
+    mainWindow?.webContents.send('vault:locked');
+
     try {
-        await bitwarden.lock();
+        await locking;
     } catch (error) {
         // Bitty itself is locked already; only the CLI call failed.
         console.error('[Bitty] Locking the CLI failed:', error.message);
     }
-    mainWindow?.webContents.send('window:show');
 }
 
 async function showWindow() {
@@ -253,16 +259,22 @@ async function updateTrayMenu() {
     tray.setContextMenu(contextMenu);
 }
 
-function registerShortcut() {
+function registerShortcut(shortcut) {
     globalShortcut.unregisterAll();
-    const shortcut = settings.get('globalShortcut');
-    globalShortcut.register(shortcut, async () => {
-        if (mainWindow?.isVisible()) {
-            dismissAndRestore();
-        } else {
-            await showWindow();
-        }
-    });
+
+    try {
+        return globalShortcut.register(shortcut, async () => {
+            if (mainWindow?.isVisible()) {
+                dismissAndRestore();
+            } else {
+                await showWindow();
+            }
+        });
+    } catch (error) {
+        // Electron throws on a key it does not know.
+        console.error('[Bitty] Invalid shortcut:', error.message);
+        return false;
+    }
 }
 
 async function openSettings() {
@@ -568,8 +580,7 @@ function registerIpcHandlers() {
 
     ipcMain.handle('vault:lock', async () => {
         try {
-            if (autoLockTimer) clearTimeout(autoLockTimer);
-            await bitwarden.lock();
+            await lockVault();
             return { success: true };
         } catch (error) {
             return { success: false, error: error.message };
@@ -630,14 +641,17 @@ function registerIpcHandlers() {
     ipcMain.handle('settings:save', async (_event, newSettings) => {
         const previous = settings.getAll();
         const serverUrlValid = settings.isValidValue('serverUrl', newSettings?.serverUrl);
-        const saved = settings.save(
+        let saved = settings.save(
             serverUrlValid ? newSettings : { ...newSettings, serverUrl: previous.serverUrl }
         );
 
         nativeTheme.themeSource = saved.theme;
 
         if (previous.globalShortcut !== saved.globalShortcut) {
-            registerShortcut();
+            if (!registerShortcut(saved.globalShortcut)) {
+                registerShortcut(previous.globalShortcut);
+                saved = settings.save({ ...saved, globalShortcut: previous.globalShortcut });
+            }
         }
 
         if (previous.autoLockMinutes !== saved.autoLockMinutes) {
@@ -687,8 +701,10 @@ app.whenReady().then(() => {
     nativeTheme.themeSource = settings.get('theme');
     createWindow();
     createTray();
-    registerShortcut();
     registerIpcHandlers();
+    if (!registerShortcut(settings.get('globalShortcut'))) {
+        registerShortcut(settings.getDefaults().globalShortcut);
+    }
 
     powerMonitor.on('lock-screen', () => {
         if (settings.get('lockOnScreenLock')) lockVault();

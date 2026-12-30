@@ -23,6 +23,9 @@ let pendingEmail = '';
 let pendingPassword = '';
 let isTransitioning = false;
 let isLoginMode = false;
+let isSigningIn = false;
+// Typing right after Bitty opens starts a new search.
+let selectQueryOnFocus = false;
 
 const unlockView = document.getElementById('unlock-view');
 const searchView = document.getElementById('search-view');
@@ -95,6 +98,37 @@ function getMonogramLetter(name) {
     return (cleaned[0] || '?').toUpperCase();
 }
 
+function focusSearch() {
+    searchInput.focus();
+    if (selectQueryOnFocus) searchInput.select();
+    selectQueryOnFocus = false;
+}
+
+// Leaves nothing from the vault behind in the window.
+function clearVaultData() {
+    items = [];
+    renderedItemIds = [];
+    selectedIndex = 0;
+    currentItem = null;
+    passwordRevealed = false;
+    shownTotp = null;
+    searchInput.value = '';
+    resultsList.innerHTML = '';
+    detailTitle.textContent = '';
+    detailFields.innerHTML = '';
+    addFormInputs().forEach((input) => { input.value = ''; });
+}
+
+function isWaitingForCode() {
+    return currentState === State.UNLOCK && pendingPassword !== '';
+}
+
+// Asking the CLI for its status takes a moment, and the user may have started
+// signing in, or be done, before the answer is there.
+function isSignInUntouched() {
+    return currentState === State.UNLOCK && !isSigningIn && !isWaitingForCode();
+}
+
 function switchState(newState, options = {}) {
     const stateChanged = currentState !== newState;
     currentState = newState;
@@ -108,7 +142,7 @@ function switchState(newState, options = {}) {
         detailPanel.classList.add('hidden');
         listPanel.style.flex = '1';
         if (stateChanged) {
-            searchInput.focus();
+            focusSearch();
         }
     }
 
@@ -129,6 +163,7 @@ function switchState(newState, options = {}) {
 
     if (newState === State.UNLOCK) {
         pendingTotp = null;
+        clearVaultData();
         if (stateChanged) {
             passwordInput.value = '';
             codeInput.value = '';
@@ -659,8 +694,9 @@ async function handleUnlock() {
     const email = emailInput.value.trim();
     const password = passwordInput.value;
 
-    if (!password) return;
+    if (!password || isSigningIn) return;
 
+    isSigningIn = true;
     emailInput.disabled = true;
     passwordInput.disabled = true;
     codeInput.disabled = true;
@@ -682,16 +718,10 @@ async function handleUnlock() {
             const loginResult = await window.bitty.login(email, password);
 
             if (loginResult.needsCode) {
-                spinner.classList.remove('visible');
                 pendingEmail = email;
                 pendingPassword = password;
-                statusMessage.textContent = 'Check your email for the verification code';
-                emailInput.disabled = true;
-                passwordInput.disabled = true;
-                codeInput.style.display = '';
-                codeInput.disabled = false;
-                codeInput.value = '';
-                codeInput.focus();
+                passwordInput.value = '';
+                askForCode('Enter your verification code');
                 return;
             }
 
@@ -728,10 +758,41 @@ async function handleUnlock() {
         passwordInput.disabled = false;
         codeInput.disabled = false;
         passwordInput.focus();
+    } finally {
+        isSigningIn = false;
+    }
+}
+
+function askForCode(message) {
+    spinner.classList.remove('visible');
+    statusMessage.textContent = message;
+    emailInput.style.display = 'none';
+    passwordInput.style.display = 'none';
+    codeInput.style.display = '';
+    codeInput.disabled = false;
+    codeInput.value = '';
+    codeInput.focus();
+}
+
+// The CLI stops after a wrong code, so sign in again to let the user retry.
+async function retryCode() {
+    const result = await window.bitty.login(pendingEmail, pendingPassword);
+
+    if (result.needsCode) {
+        askForCode('That code did not work. Enter a new one.');
+    } else if (result.success) {
+        showVaultList(result.fromCache);
+    } else {
+        switchState(State.UNLOCK, { needsLogin: true });
+        statusMessage.textContent = result.error || 'Login failed';
     }
 }
 
 function showVaultList(fromCache) {
+    passwordInput.value = '';
+    codeInput.value = '';
+    pendingEmail = '';
+    pendingPassword = '';
     switchState(State.LIST);
 
     if (fromCache) {
@@ -745,8 +806,9 @@ function showVaultList(fromCache) {
 
 async function handleCodeSubmit() {
     const code = codeInput.value.trim();
-    if (!code) return;
+    if (!code || isSigningIn) return;
 
+    isSigningIn = true;
     codeInput.disabled = true;
     statusMessage.textContent = 'Verifying…';
 
@@ -754,21 +816,15 @@ async function handleCodeSubmit() {
         const result = await window.bitty.submitCode(code, pendingPassword);
 
         if (!result.success) {
-            statusMessage.textContent = result.error || 'Invalid code';
-            codeInput.value = '';
-            codeInput.disabled = false;
-            codeInput.focus();
+            await retryCode();
             return;
         }
 
-        pendingEmail = '';
-        pendingPassword = '';
         showVaultList(result.fromCache);
     } catch (err) {
-        statusMessage.textContent = err.message || 'Verification failed';
-        codeInput.value = '';
-        codeInput.disabled = false;
-        codeInput.focus();
+        askForCode(err.message || 'Verification failed');
+    } finally {
+        isSigningIn = false;
     }
 }
 
@@ -792,7 +848,7 @@ passwordInput.addEventListener('keydown', (e) => {
 
 codeInput.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
-        window.bitty.dismiss();
+        if (!isSigningIn) switchState(State.UNLOCK, { needsLogin: true });
     } else if (e.key === 'Enter') {
         e.preventDefault();
         handleCodeSubmit();
@@ -1047,8 +1103,8 @@ function focusActiveInput() {
                 passwordInput.focus();
             }
         } else if (currentState === State.LIST) {
-            searchInput.focus();
-        } else if (currentState === State.ADD) {
+            focusSearch();
+        } else if (currentState === State.ADD && !addView.contains(document.activeElement)) {
             addName.focus();
         }
     }, 50);
@@ -1056,19 +1112,29 @@ function focusActiveInput() {
 
 window.bitty.onShow(async () => {
     if (isTransitioning) return;
+
+    // The user went to look up the code, or the CLI is still working.
+    if (isWaitingForCode() || isSigningIn) {
+        focusActiveInput();
+        return;
+    }
+
     isTransitioning = true;
 
     try {
         const quickCheck = await window.bitty.isUnlocked();
 
+        if (isSigningIn || isWaitingForCode()) return;
+
         if (!quickCheck.unlocked) {
-            switchState(State.UNLOCK);
+            switchState(State.UNLOCK, { needsLogin: isLoginMode });
             focusActiveInput();
 
             const statusResult = await window.bitty.getStatus();
-            const needsLogin = statusResult.success && statusResult.status.status === 'unauthenticated';
+            if (!statusResult.success) return;
+            const needsLogin = statusResult.status.status === 'unauthenticated';
 
-            if (needsLogin) {
+            if (needsLogin !== isLoginMode && isSignInUntouched()) {
                 switchState(State.UNLOCK, { needsLogin });
                 focusActiveInput();
             }
@@ -1076,7 +1142,8 @@ window.bitty.onShow(async () => {
             return;
         }
 
-        if (currentState === State.LIST || currentState === State.DETAIL || currentState === State.SETTINGS) {
+        if (currentState !== State.UNLOCK) {
+            selectQueryOnFocus = true;
             if (currentState === State.LIST && items.length === 0) {
                 await performSearch('');
             }
@@ -1098,6 +1165,7 @@ async function init() {
     switchState(State.UNLOCK, { loading: true });
 
     const statusResult = await window.bitty.getStatus();
+    if (!isSignInUntouched()) return;
 
     if (!statusResult.success) {
         switchState(State.UNLOCK, { needsLogin: false });
@@ -1279,7 +1347,13 @@ async function saveServerUrl() {
 
 async function saveSettings() {
     const data = collectSettings();
-    await window.bitty.saveSettings(data);
+    const saved = await window.bitty.saveSettings(data);
+
+    if (saved.globalShortcut !== data.globalShortcut) {
+        settingShortcut.dataset.raw = saved.globalShortcut;
+        settingShortcut.value = formatShortcut(saved.globalShortcut);
+        showToast('macOS does not accept this shortcut', true);
+    }
 }
 
 function formatShortcut(raw) {
@@ -1314,7 +1388,9 @@ settingShortcut.addEventListener('keydown', (e) => {
 
     if (parts.length === 0) return;
 
-    const key = e.key === ' ' ? 'Space' : e.key.length === 1 ? e.key.toUpperCase() : e.key;
+    // Electron calls the arrow keys Up, Down, Left and Right.
+    const name = e.key.replace(/^Arrow/, '');
+    const key = name === ' ' ? 'Space' : name.length === 1 ? name.toUpperCase() : name;
     parts.push(key);
 
     const raw = parts.join('+');
@@ -1359,12 +1435,21 @@ window.bitty.onSyncComplete(async () => {
     }
 });
 
+window.bitty.onHide(() => {
+    if (!passwordRevealed) return;
+    passwordRevealed = false;
+    if (currentState === State.DETAIL && currentItem) renderDetailFields(currentItem);
+});
+
+window.bitty.onLocked(() => {
+    if (currentState !== State.UNLOCK) switchState(State.UNLOCK, { needsLogin: false });
+});
+
 window.bitty.onSyncFailed(() => {
     statusIndicator.innerHTML = '<span class="status-dot offline"></span> Not synced';
 });
 
 window.bitty.onUnlockFailed(() => {
-    items = [];
     switchState(State.UNLOCK, { needsLogin: false });
     statusMessage.textContent = 'Session expired. Please unlock again.';
     statusMessage.style.color = 'var(--danger)';

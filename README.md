@@ -113,7 +113,7 @@ On first launch (or after your session expires), Bitty will prompt you to log in
 |---|---|
 | **Unauthenticated** | Enter your email and master password |
 | **Locked** | Enter your master password to unlock |
-| **2FA required** | Enter your verification code when prompted |
+| **2FA required** | Enter your verification code when prompted, or press `Esc` to go back |
 
 ## Keyboard Shortcuts
 
