@@ -616,15 +616,30 @@ function registerIpcHandlers() {
         }
     });
 
-    ipcMain.handle('vault:update', async (_event, id, changes) => {
+    ipcMain.handle('vault:update', async (_event, id, changes, totpOptions) => {
         try {
             if (typeof id !== 'string' || !changes || typeof changes !== 'object') return { success: false, error: 'Invalid item data' };
             resetAutoLockTimer();
             await backgroundTask;
-            await bitwarden.updateLogin(id, changes);
+            const withTotp = totpOptions?.withTotp === true;
+            await bitwarden.updateLogin(id, changes, withTotp);
+            if (withTotp && totpOptions.clearClipboard === true) clipboard.clear();
             return { success: true };
         } catch (error) {
             console.error('[Bitty] Saving the changes failed:', error.message);
+            return { success: false, error: error.message };
+        }
+    });
+
+    ipcMain.handle('vault:delete', async (_event, id) => {
+        try {
+            if (typeof id !== 'string') return { success: false, error: 'Invalid id' };
+            resetAutoLockTimer();
+            await backgroundTask;
+            await bitwarden.deleteItem(id);
+            return { success: true };
+        } catch (error) {
+            console.error('[Bitty] Deleting the item failed:', error.message);
             return { success: false, error: error.message };
         }
     });

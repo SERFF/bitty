@@ -346,11 +346,12 @@ describe('bitwarden', () => {
             },
         };
 
-        async function update(changes) {
+        async function update(changes, newKey) {
             const calls = mockVault(raw);
             await bitwarden.unlock('pw');
             await bitwarden.listItems();
-            const error = await bitwarden.updateLogin('1', changes).then(() => null, (e) => e);
+            if (newKey) bitwarden.previewTotp('1', newKey);
+            const error = await bitwarden.updateLogin('1', changes, Boolean(newKey)).then(() => null, (e) => e);
             await bitwarden.lock();
             const edit = calls.find(({ args }) => args[0] === 'edit');
             return { error, edit, saved: edit && JSON.parse(Buffer.from(edit.input, 'base64').toString()) };
@@ -375,6 +376,33 @@ describe('bitwarden', () => {
             const { error, edit } = await update({ password: { from: 'older', to: 'new' } });
             expect(error.message).toContain('password was changed on another device');
             expect(edit).toBeUndefined();
+        });
+
+        it('replaces the 2FA key only when a new one was scanned', async () => {
+            const newKey = 'JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP';
+            const { error, saved } = await update({}, newKey);
+            expect(error).toBe(null);
+            expect(saved).toEqual({ ...raw, login: { ...raw.login, totp: newKey } });
+        });
+
+        it('does not replace a 2FA key that another device changed', async () => {
+            mockVault({ ...raw, login: { ...raw.login, totp: 'JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP' } });
+            await bitwarden.unlock('pw');
+            await bitwarden.listItems();
+            bitwarden.previewTotp('1', SECRET);
+            const calls = mockVault(raw);
+            await expect(bitwarden.updateLogin('1', {}, true)).rejects.toThrow('2FA code was changed on another device');
+            expect(calls.some(({ args }) => args[0] === 'edit')).toBe(false);
+            await bitwarden.lock();
+        });
+
+        it('moves an item to the trash instead of deleting it for good', async () => {
+            const calls = mockVault(raw);
+            await bitwarden.unlock('pw');
+            await bitwarden.listItems();
+            await bitwarden.deleteItem('1');
+            await bitwarden.lock();
+            expect(calls.find(({ args }) => args[0] === 'delete').args).toEqual(['delete', 'item', '1']);
         });
 
         it('refuses fields that are not editable', async () => {

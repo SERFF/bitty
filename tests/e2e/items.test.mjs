@@ -40,7 +40,7 @@ describe('notes and cards', () => {
 
     it('shows a card with its number and code masked', async () => {
         const page = await open('bank');
-        expect(await labels(page)).toEqual(['Card number', 'Expires', 'Security code', 'Cardholder', 'Attachment']);
+        expect(await labels(page)).toEqual(['Card number', 'Expires', 'Security code', 'Cardholder', 'Attachment', 'Delete']);
         expect(await page.textContent('#detail-fields')).not.toMatch(/4111|987/);
 
         await page.keyboard.press('Space');
@@ -61,7 +61,7 @@ describe('notes and cards', () => {
 
     it('shows a whole note and scrolls through it with the arrow keys', async () => {
         const page = await open('wifi');
-        expect(await labels(page)).toEqual(['Notes', 'Attachment', 'Attachment']);
+        expect(await labels(page)).toEqual(['Notes', 'Attachment', 'Attachment', 'Delete']);
 
         const top = () => page.evaluate(() => document.getElementById('detail-panel').scrollTop);
         await page.keyboard.press('ArrowDown');

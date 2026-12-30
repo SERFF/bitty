@@ -482,7 +482,8 @@ function previewTotp(id, secret) {
   const generated = totp.generate(secret);
   if (!generated) throw new Error('This is not a valid 2FA key');
 
-  pendingTotp = { id, secret };
+  // Remembers what it would replace, to notice a change from another device.
+  pendingTotp = { id, secret, replaces: getItemById(id)?.totp || '' };
   return generated;
 }
 
@@ -547,9 +548,12 @@ function writeFirstUri(item, uri) {
   item.login.uris = uri ? [{ match: null, ...first, uri }, ...others] : others;
 }
 
-// `changes` holds { from, to } for each field the user changed.
-async function updateLogin(id, changes) {
+// `changes` holds { from, to } for each field the user changed. `withTotp` also
+// saves the scanned 2FA key, in place of the one that is there.
+async function updateLogin(id, changes, withTotp = false) {
   if (requireItem(id).type !== 'login') throw new Error('Only a login can be edited');
+  if (withTotp && pendingTotp?.id !== id) throw new Error('Scan the QR code again');
+  const newTotp = withTotp ? pendingTotp : null;
 
   const entries = Object.entries(changes);
   for (const [field, { to }] of entries) {
@@ -565,7 +569,28 @@ async function updateLogin(id, changes) {
       }
       write(item, to);
     }
+    if (newTotp) {
+      if ((item.login.totp || '') !== newTotp.replaces) {
+        throw new ItemChangedError('The 2FA code was changed on another device. Press Esc and try again.');
+      }
+      item.login.totp = newTotp.secret;
+    }
   });
+  if (newTotp) pendingTotp = null;
+}
+
+// Moves the item to the trash of Bitwarden, where it can be restored.
+async function deleteItem(id) {
+  requireSession();
+  requireItem(id);
+  await runBw(['delete', 'item', id]);
+
+  // Locking meanwhile already cleared the list.
+  if (sessionKey) {
+    cachedItems = cachedItems.filter((item) => item.id !== id);
+    vaultCache.save(cachedItems);
+  }
+  await refreshAfterSave();
 }
 
 function encodeItem(item) {
@@ -689,6 +714,7 @@ module.exports = {
   copyField,
   createItem,
   updateLogin,
+  deleteItem,
   generatePassword,
   clearCache,
   setCachedItems,

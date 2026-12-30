@@ -25,6 +25,8 @@ let pendingPassword = '';
 // The login in the form with the values it started with, or null for a new one.
 let editedLogin = null;
 let isFormBusy = false;
+// The next Enter on the delete row really deletes the open item.
+let isDeleteArmed = false;
 let isTransitioning = false;
 let isLoginMode = false;
 let isSigningIn = false;
@@ -55,7 +57,6 @@ const addPassword = document.getElementById('add-password');
 const addUri = document.getElementById('add-uri');
 const addNotes = document.getElementById('add-notes');
 const addTitle = document.getElementById('add-title');
-const addTotp = document.getElementById('add-totp');
 const addTotpValue = document.getElementById('add-totp-value');
 const addTotpAction = document.getElementById('add-totp-action');
 const detailEdit = document.getElementById('detail-edit');
@@ -247,7 +248,7 @@ let busy = null;
 function getTotpItem() {
     if (currentState === State.DETAIL) return currentItem;
     if (currentState === State.LIST) return items[selectedIndex] || null;
-    if (currentState === State.ADD && !editedLogin) return { id: NEW_ITEM_ID };
+    if (currentState === State.ADD) return editedLogin?.item || { id: NEW_ITEM_ID };
     return null;
 }
 
@@ -412,6 +413,7 @@ function scrollToSelected() {
 }
 
 function showDetail(item) {
+    if (currentItem?.id !== item.id) isDeleteArmed = false;
     currentItem = item;
     detailTitle.textContent = item.name;
     detailEdit.classList.toggle('hidden', item.type !== 'login');
@@ -424,6 +426,7 @@ function openDetail(item) {
     currentItem = item;
     selectedFieldIndex = 0;
     revealedField = null;
+    isDeleteArmed = false;
     showDetail(item);
 }
 
@@ -445,12 +448,18 @@ function getDetailRows(item) {
         rows.push({ type: 'attachment', label: 'Attachment', attachment });
     });
     rows.push({ type: 'addAttachment', label: 'Attachment', text: 'Add attachment…' });
+    rows.push({
+        type: 'delete',
+        label: 'Delete',
+        text: isDeleteArmed ? `Move “${item.name}” to the trash?` : 'Move to trash…',
+    });
 
     return rows;
 }
 
 function getRowHint(row, item) {
     if (row.type !== 'field' && busy?.id === item.id) return busy.message;
+    if (row.type === 'delete') return isDeleteArmed ? '↵ confirm · esc cancel' : '⌘⌫';
     if (row.masked) return revealedField === row.key ? '␣ hide' : '␣ reveal';
     if (row.type === 'pendingTotp') return '↵ save · esc cancel';
     if (row.type === 'addTotp') return '↵ scan QR code';
@@ -471,7 +480,7 @@ function createRowValue(item, row) {
         valueDiv.textContent = sizeName ? `${fileName} (${sizeName})` : fileName;
         valueDiv.title = fileName;
     } else if (row.text) {
-        valueDiv.classList.add('action');
+        valueDiv.classList.add(row.type === 'delete' ? 'danger' : 'action');
         valueDiv.textContent = row.text;
     } else if (row.masked && revealedField !== row.key) {
         valueDiv.classList.add('masked');
@@ -485,8 +494,12 @@ function createRowValue(item, row) {
 }
 
 function renderDetailFields(item) {
-    const rows = getDetailRows(item);
+    let rows = getDetailRows(item);
     selectedFieldIndex = Math.min(selectedFieldIndex, rows.length - 1);
+    if (isDeleteArmed && rows[selectedFieldIndex].type !== 'delete') {
+        isDeleteArmed = false;
+        rows = getDetailRows(item);
+    }
     detailFields.innerHTML = '';
 
     rows.forEach((row, index) => {
@@ -507,7 +520,9 @@ function renderDetailFields(item) {
         }
 
         el.append(labelDiv, createRowValue(item, row));
-        el.addEventListener('click', () => {
+        el.addEventListener('click', (e) => {
+            // A double click must not confirm its own question.
+            if (row.type === 'delete' && e.detail > 1) return;
             selectedFieldIndex = index;
             renderDetailFields(item);
             activateRow(row);
@@ -533,6 +548,7 @@ function activateRow(row) {
     if (row.type === 'pendingTotp') return savePendingTotp();
     if (row.type === 'attachment') return downloadAttachment(row.attachment);
     if (row.type === 'addAttachment') return addAttachment();
+    if (row.type === 'delete') return isDeleteArmed ? deleteItem() : askToDelete();
     if (row.key === 'uri') return openUrl(currentItem.uri);
     return copyField(currentItem.id, row.key);
 }
@@ -639,6 +655,28 @@ async function addAttachment() {
     if (!result.success) return;
 
     showToast(`Added ${result.fileName}`);
+    await reloadItems();
+}
+
+function askToDelete() {
+    if (busy || !currentItem) return;
+    discardPendingTotp();
+    isDeleteArmed = true;
+    selectRow((row) => row.type === 'delete');
+}
+
+async function deleteItem() {
+    const result = await runBusy('moving…', (id) => window.bitty.deleteItem(id));
+    isDeleteArmed = false;
+
+    if (!result.success) {
+        if (result.current) renderDetailFields(currentItem);
+        return;
+    }
+    if (currentState === State.UNLOCK) return;
+
+    if (result.current) switchState(State.LIST);
+    showToast('Moved to trash');
     await reloadItems();
 }
 
@@ -904,6 +942,11 @@ document.addEventListener('keydown', (e) => {
 
     if (e.key === 'Escape') {
         if (currentState === State.DETAIL) {
+            if (isDeleteArmed && !busy) {
+                isDeleteArmed = false;
+                renderDetailFields(currentItem);
+                return;
+            }
             if (pendingTotp) {
                 discardPendingTotp();
                 selectRow((row) => row.type === 'addTotp');
@@ -970,7 +1013,7 @@ function handleAddKeyboard(e) {
 
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 't') {
         e.preventDefault();
-        if (!editedLogin) scanFormTotp();
+        scanFormTotp();
         return;
     }
 
@@ -1010,7 +1053,6 @@ function openForm(item) {
 
     addTitle.textContent = item ? 'Edit Login' : 'New Login';
     addPassword.type = item ? 'password' : 'text';
-    addTotp.classList.toggle('hidden', Boolean(item));
     showFormStatus('');
     renderFormTotp();
     addName.focus();
@@ -1050,10 +1092,21 @@ addPassword.addEventListener('blur', () => {
     if (editedLogin) addPassword.type = 'password';
 });
 
+function getFormItemId() {
+    return editedLogin?.item.id || NEW_ITEM_ID;
+}
+
 function renderFormTotp() {
-    const isPending = pendingTotp?.id === NEW_ITEM_ID;
-    addTotpValue.replaceChildren(isPending ? createTotpElement(NEW_ITEM_ID) : 'None');
-    addTotpAction.textContent = isPending ? 'scan again' : 'scan QR code or use copied key';
+    const id = getFormItemId();
+    const isPending = pendingTotp?.id === id;
+    const hasCode = isPending || editedLogin?.item.hasTotp;
+
+    addTotpValue.replaceChildren(hasCode ? createTotpElement(id) : 'None');
+    if (isPending) {
+        addTotpAction.textContent = 'scan again';
+    } else {
+        addTotpAction.textContent = hasCode ? 'replace with QR code or copied key' : 'scan QR code or use copied key';
+    }
     refreshTotp();
 }
 
@@ -1067,7 +1120,8 @@ async function scanFormTotp() {
     renderFormTotp();
     showFormStatus('Looking for a 2FA code…');
 
-    const result = await window.bitty.scanTotp(NEW_ITEM_ID, skipClipboard)
+    const id = getFormItemId();
+    const result = await window.bitty.scanTotp(id, skipClipboard)
         .catch((error) => ({ success: false, error: error.message }));
     isFormBusy = false;
     skipClipboard = false;
@@ -1078,8 +1132,9 @@ async function scanFormTotp() {
         return;
     }
 
-    if (result.success) pendingTotp = { id: NEW_ITEM_ID, fromClipboard: result.fromClipboard };
-    showFormStatus(result.success ? '' : result.error, !result.success);
+    if (result.success) pendingTotp = { id, fromClipboard: result.fromClipboard };
+    const message = editedLogin?.item.hasTotp ? 'This new code replaces the old one when you save' : '';
+    showFormStatus(result.success ? message : result.error, !result.success);
     renderFormTotp();
     if (addView.contains(focused)) focused.focus();
 }
@@ -1096,15 +1151,14 @@ function getChanges() {
     return changes;
 }
 
+function getTotpOptions() {
+    const withTotp = pendingTotp?.id === getFormItemId();
+    return { withTotp, clearClipboard: withTotp && pendingTotp.fromClipboard };
+}
+
 function createLogin() {
     const values = Object.entries(readForm()).map(([field, value]) => [field, cleanValue(field, value)]);
-    const withTotp = pendingTotp?.id === NEW_ITEM_ID;
-
-    return window.bitty.createItem({
-        ...Object.fromEntries(values),
-        withTotp,
-        clearClipboard: withTotp && pendingTotp.fromClipboard,
-    });
+    return window.bitty.createItem({ ...Object.fromEntries(values), ...getTotpOptions() });
 }
 
 async function handleSaveItem() {
@@ -1118,7 +1172,7 @@ async function handleSaveItem() {
 
     const item = editedLogin?.item;
     const changes = item && getChanges();
-    if (item && Object.keys(changes).length === 0) {
+    if (item && Object.keys(changes).length === 0 && !getTotpOptions().withTotp) {
         closeForm();
         return;
     }
@@ -1127,7 +1181,7 @@ async function handleSaveItem() {
     addFormInputs().forEach((input) => { input.disabled = true; });
     showFormStatus('Saving…');
 
-    const result = await (item ? window.bitty.updateItem(item.id, changes) : createLogin())
+    const result = await (item ? window.bitty.updateItem(item.id, changes, getTotpOptions()) : createLogin())
         .catch((error) => ({ success: false, error: error.message }));
     isFormBusy = false;
 
@@ -1253,10 +1307,17 @@ function handleDetailKeyboard(e) {
         return;
     }
 
+    if ((e.metaKey || e.ctrlKey) && e.key === 'Backspace') {
+        e.preventDefault();
+        if (!isDeleteArmed) askToDelete();
+        return;
+    }
+
     if (e.key === 'Enter') {
         e.preventDefault();
         const field = fields[selectedFieldIndex];
-        if (field) activateRow(field);
+        // Holding Enter must not confirm the question it just asked.
+        if (field && !(field.type === 'delete' && e.repeat)) activateRow(field);
         return;
     }
 
