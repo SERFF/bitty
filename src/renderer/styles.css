@@ -408,6 +408,11 @@ body {
   font-weight: 400;
 }
 
+.field-value.multiline {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .field-value.masked {
   letter-spacing: 3px;
   color: var(--text-secondary);

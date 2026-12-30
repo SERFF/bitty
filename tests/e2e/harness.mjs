@@ -15,7 +15,7 @@ const login = (id, name) => ({
 
 // Starts Bitty with a fake `bw` and an empty profile. Never uses the real vault.
 // One at a time: Bitty hides when another window takes the focus.
-export async function startBitty({ settings = {}, flags = [] } = {}) {
+export async function startBitty({ settings = {}, flags = [], items = [] } = {}) {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bitty-e2e-'));
     const vaultDir = path.join(root, 'vault');
     const profile = path.join(root, 'profile');
@@ -24,7 +24,7 @@ export async function startBitty({ settings = {}, flags = [] } = {}) {
 
     const flag = (name) => fs.writeFileSync(path.join(vaultDir, name), '');
     const unflag = (name) => fs.rmSync(path.join(vaultDir, name), { force: true });
-    fs.writeFileSync(path.join(vaultDir, 'items.json'), JSON.stringify([login('1', 'Gmail'), login('2', 'GitHub')]));
+    fs.writeFileSync(path.join(vaultDir, 'items.json'), JSON.stringify([login('1', 'Gmail'), login('2', 'GitHub'), ...items]));
     fs.writeFileSync(path.join(profile, 'settings.json'), JSON.stringify({ bwPath: path.join(here, 'fake-bw.cjs'), ...settings }));
     flags.forEach(flag);
 
@@ -47,12 +47,16 @@ export async function startBitty({ settings = {}, flags = [] } = {}) {
         calls: () => fs.readFileSync(path.join(vaultDir, 'calls.log'), 'utf-8').trim().split('\n'),
         itemNames: () => JSON.parse(fs.readFileSync(path.join(vaultDir, 'items.json'), 'utf-8')).map((item) => item.name),
         // What the global shortcut does, without the parts that need macOS.
-        show: () => app.evaluate(({ BrowserWindow }) => {
-            const [window] = BrowserWindow.getAllWindows();
-            window.show();
-            window.focus();
-            window.webContents.send('window:show');
-        }),
+        async show() {
+            await app.evaluate(({ BrowserWindow }) => {
+                const [window] = BrowserWindow.getAllWindows();
+                window.show();
+                window.focus();
+                window.webContents.send('window:show');
+            });
+            // The window picks the focused field 50 ms after it opens.
+            await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 200)));
+        },
         hide: () => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].close()),
         lock: () => page.evaluate(() => window.bitty.lock()),
         isUnlocked: () => page.evaluate(async () => (await window.bitty.isUnlocked()).unlocked),

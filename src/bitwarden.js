@@ -5,6 +5,8 @@ const vaultCache = require('./vaultCache');
 const totp = require('./totp');
 
 const MAX_BW_OUTPUT = 64 * 1024 * 1024;
+// The kinds of items Bitty shows, by the number Bitwarden gives them.
+const ITEM_TYPES = { 1: 'login', 2: 'note', 3: 'card' };
 const ATTACHMENT_TIMEOUT = 10 * 60 * 1000;
 
 class VaultLockedError extends Error {
@@ -352,6 +354,46 @@ async function listItems() {
   return refreshItems();
 }
 
+function toItem(item) {
+  return {
+    id: item.id,
+    type: ITEM_TYPES[item.type],
+    name: item.name,
+    username: item.login?.username || '',
+    password: item.login?.password || '',
+    uri: item.login?.uris?.[0]?.uri || '',
+    notes: item.notes || '',
+    folderId: item.folderId,
+    totp: item.login?.totp || '',
+    ...(item.card && toCardFields(item.card)),
+    attachments: (item.attachments || []).map(({ id, fileName, sizeName }) => ({ id, fileName, sizeName })),
+  };
+}
+
+function toCardFields({ brand, cardholderName, number, expMonth, expYear, code }) {
+  const month = expMonth ? String(expMonth).padStart(2, '0') : '';
+  const year = expYear ? String(expYear).slice(-2) : '';
+
+  return {
+    brand: brand || '',
+    cardholder: cardholderName || '',
+    number: number || '',
+    expiry: [month, year].filter(Boolean).join('/'),
+    code: code || '',
+  };
+}
+
+// The second line in the list. Shows no more of a card than its last digits,
+// and nothing of a note, because the whole note can be secret.
+function getSubtitle(item) {
+  if (item.type === 'note') return 'Note';
+  if (item.type === 'card') {
+    const lastDigits = item.number.replace(/\D/g, '').slice(-4);
+    return [item.brand || 'Card', lastDigits && `•••• ${lastDigits}`].filter(Boolean).join(' ');
+  }
+  return item.username;
+}
+
 // Keeps the current items in place until the new list is there.
 async function refreshItems() {
   const listSession = sessionKey;
@@ -362,21 +404,9 @@ async function refreshItems() {
     throw new VaultLockedError();
   }
 
-  const items = JSON.parse(output);
-
-  cachedItems = items
-    .filter((item) => item.type === 1)
-    .map((item) => ({
-      id: item.id,
-      name: item.name,
-      username: item.login?.username || '',
-      password: item.login?.password || '',
-      uri: item.login?.uris?.[0]?.uri || '',
-      notes: item.notes || '',
-      folderId: item.folderId,
-      totp: item.login?.totp || '',
-      attachments: (item.attachments || []).map(({ id, fileName, sizeName }) => ({ id, fileName, sizeName })),
-    }));
+  cachedItems = JSON.parse(output)
+    .filter((item) => ITEM_TYPES[item.type])
+    .map(toItem);
 
   vaultCache.save(cachedItems);
 
@@ -390,7 +420,8 @@ function loadCachedItems(password) {
     return false;
   }
 
-  cachedItems = items;
+  // Caches from before notes and cards hold logins without a type.
+  cachedItems = items.map((item) => ({ type: 'login', ...item }));
   openFromCache = true;
   return true;
 }
@@ -406,7 +437,7 @@ function searchItems(query) {
 
   return cachedItems
     .filter((item) => {
-      const haystack = `${item.name} ${item.username} ${item.uri}`.toLowerCase();
+      const haystack = `${item.name} ${getSubtitle(item)} ${item.uri}`.toLowerCase();
       return terms.every((term) => haystack.includes(term));
     })
     .slice(0, limit);
@@ -421,7 +452,7 @@ function toPublicItem(item) {
   if (!item) return null;
 
   const { totp: secret, ...rest } = item;
-  return { ...rest, hasTotp: Boolean(secret && totp.parse(secret)), attachments: item.attachments || [] };
+  return { ...rest, subtitle: getSubtitle(item), hasTotp: Boolean(secret && totp.parse(secret)), attachments: item.attachments || [] };
 }
 
 function getTotp(id) {
@@ -440,7 +471,7 @@ function requireItem(id) {
 }
 
 function previewTotp(id, secret) {
-  requireItem(id);
+  if (requireItem(id).type !== 'login') throw new Error('Only a login can have a 2FA code');
 
   const generated = totp.generate(secret);
   if (!generated) throw new Error('This is not a valid 2FA key');

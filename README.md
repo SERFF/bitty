@@ -25,9 +25,9 @@
 
 ## Features
 
-- ⚡ **Instant search** — Search across names, usernames, and URLs
+- ⚡ **Instant search** — Search logins, notes, and cards by name, username, or URL
 - ⌨️ **Global hotkey** — Toggle Bitty from anywhere with `Ctrl + Space` (configurable)
-- 📋 **Keyboard copy** — Copy usernames, passwords, or notes, and open URLs, without touching the mouse
+- 📋 **Keyboard copy** — Copy usernames, passwords, notes, or card details, and open URLs, without touching the mouse
 - 🔒 **Auto-lock** — Vault automatically locks after 5 minutes of inactivity (configurable)
 - 🧹 **Clipboard clearing** — Copied secrets are wiped from your clipboard after 30 seconds (configurable)
 - 🔐 **2FA login** — Full two-factor authentication flow during login
@@ -88,7 +88,7 @@ npm run build
 5. **Pick a field** with the arrow keys and press `Enter` to copy it, or `←` to go back
 6. The window auto-dismisses after copying, and focus returns to your previous app
 
-Without a connection to your server, Bitty opens with the logins from the last sync and shows **Not synced** at the bottom.
+Without a connection to your server, Bitty opens with the items from the last sync and shows **Not synced** at the bottom.
 
 ### 2FA codes
 
@@ -97,6 +97,12 @@ Logins with an authenticator key show their live code in the list. Press `Ctrl +
 To add a code to a login, press `Ctrl + T` on it. Bitty first looks at your clipboard for a setup key or a screenshot of a QR code. If there is none, drag a rectangle around the QR code on your screen. Bitty shows the new code; press `Enter` to save it or `Esc` to cancel.
 
 Reading the QR code from the screen needs the macOS **Screen Recording** permission. Bitty asks for it the first time; reopen Bitty after you allow it. Without it, use the clipboard instead. To replace an existing code, use Bitwarden itself.
+
+### Notes and cards
+
+Secure notes and cards are in the same list as your logins. The number and security code of a card are masked; press `Space` to show one. After you copy the card number, the expiry date is selected the next time you open Bitty, and then the security code.
+
+Identities and SSH keys are not shown. `Ctrl + N` creates logins only.
 
 ### Attachments
 
@@ -141,7 +147,7 @@ On first launch (or after your session expires), Bitty will prompt you to log in
 | `↑` `↓` | Navigate fields |
 | `Enter` | Copy the field, open the URL, or save the attachment |
 | `Ctrl + T` | Copy the 2FA code, or add one |
-| `Space` | Show or hide the password |
+| `Space` | Show or hide the password, card number, or security code |
 | `←` / `Esc` | Back to list |
 
 ### New Login View
@@ -192,7 +198,7 @@ Leave this empty to use the server that the CLI is configured for, which is bitw
 Bitty is designed with security in mind:
 
 - **No plaintext credentials on disk** — Bitty never writes your master password or session key to disk; both are only held in memory.
-- **Encrypted cache** — To open quickly, Bitty stores your logins, including the keys for 2FA codes, in `~/Library/Application Support/bitty/vault-cache.json`, encrypted with AES-256-GCM. The key is derived from your master password with scrypt.
+- **Encrypted cache** — To open quickly, Bitty stores your logins, notes, and cards, including the keys for 2FA codes, in `~/Library/Application Support/bitty/vault-cache.json`, encrypted with AES-256-GCM. The key is derived from your master password with scrypt.
 - **Password hash** — A salted scrypt hash of your master password is stored in `password-hash.json` in the same folder, so Bitty can check it before the CLI responds. Anyone who can read these files can try to guess your master password offline, so use a strong one.
 - **2FA keys** — The keys stay in the main process; the window only receives the current code. Attachments you save are written to Downloads without encryption.
 - **Auto-lock** — The vault locks automatically after 5 minutes of inactivity by default.

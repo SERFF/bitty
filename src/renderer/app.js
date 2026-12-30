@@ -18,7 +18,8 @@ let items = [];
 let selectedIndex = 0;
 let selectedFieldIndex = 0;
 let currentItem = null;
-let passwordRevealed = false;
+// The key of the masked field that is readable now.
+let revealedField = null;
 let pendingEmail = '';
 let pendingPassword = '';
 let isTransitioning = false;
@@ -81,8 +82,19 @@ const FIELDS = [
     { key: 'password', label: 'Password', masked: true },
     { key: 'totp', label: '2FA code' },
     { key: 'uri', label: 'URL' },
+    { key: 'number', label: 'Card number', masked: true },
+    { key: 'expiry', label: 'Expires' },
+    { key: 'code', label: 'Security code', masked: true },
+    { key: 'cardholder', label: 'Cardholder' },
     { key: 'notes', label: 'Notes' },
 ];
+
+const COPY_MESSAGES = {
+    totp: 'Copied 2FA code',
+    number: 'Copied card number',
+    expiry: 'Copied expiry date',
+    code: 'Copied security code',
+};
 
 function getMonogramColor(name) {
     let hash = 0;
@@ -110,7 +122,7 @@ function clearVaultData() {
     renderedItemIds = [];
     selectedIndex = 0;
     currentItem = null;
-    passwordRevealed = false;
+    revealedField = null;
     shownTotp = null;
     searchInput.value = '';
     resultsList.innerHTML = '';
@@ -303,7 +315,7 @@ document.addEventListener('visibilitychange', () => {
 });
 
 function renderResults(selectionOnly = false) {
-    const currentIds = items.map((item) => JSON.stringify([item.id, item.name, item.username, item.hasTotp]));
+    const currentIds = items.map((item) => JSON.stringify([item.id, item.name, item.subtitle, item.hasTotp]));
     const isSameList = selectionOnly ||
         (currentIds.length === renderedItemIds.length &&
             currentIds.every((key, i) => key === renderedItemIds[i]));
@@ -344,7 +356,7 @@ function renderResults(selectionOnly = false) {
 
         const userSpan = document.createElement('span');
         userSpan.className = 'result-username';
-        userSpan.textContent = item.username || '\u2014';
+        userSpan.textContent = item.subtitle || '\u2014';
 
         textWrap.appendChild(nameSpan);
         textWrap.appendChild(userSpan);
@@ -396,7 +408,7 @@ function openDetail(item) {
     discardPendingTotp();
     currentItem = item;
     selectedFieldIndex = 0;
-    passwordRevealed = false;
+    revealedField = null;
     detailTitle.textContent = item.name;
     switchState(State.DETAIL);
     renderDetailFields(item);
@@ -412,7 +424,7 @@ function getDetailRows(item) {
 
     if (pendingTotp?.id === item.id) {
         rows.push({ type: 'pendingTotp', label: 'New 2FA code' });
-    } else if (!item.hasTotp) {
+    } else if (item.type === 'login' && !item.hasTotp) {
         rows.push({ type: 'addTotp', label: '2FA', text: 'Add 2FA code…' });
     }
 
@@ -426,7 +438,7 @@ function getDetailRows(item) {
 
 function getRowHint(row, item) {
     if (row.type !== 'field' && busy?.id === item.id) return busy.message;
-    if (row.masked) return passwordRevealed ? '␣ hide' : '␣ reveal';
+    if (row.masked) return revealedField === row.key ? '␣ hide' : '␣ reveal';
     if (row.type === 'pendingTotp') return '↵ save · esc cancel';
     if (row.type === 'addTotp') return '↵ scan QR code';
     if (row.type === 'attachment') return '↵ save to Downloads';
@@ -448,10 +460,11 @@ function createRowValue(item, row) {
     } else if (row.text) {
         valueDiv.classList.add('action');
         valueDiv.textContent = row.text;
-    } else if (row.masked && !passwordRevealed) {
+    } else if (row.masked && revealedField !== row.key) {
         valueDiv.classList.add('masked');
         valueDiv.textContent = '\u2022'.repeat(8);
     } else {
+        valueDiv.classList.toggle('multiline', row.key === 'notes');
         valueDiv.textContent = item[row.key];
     }
 
@@ -515,19 +528,27 @@ async function copyField(id, fieldKey) {
     const result = await window.bitty.copyField(id, fieldKey);
     if (!result.success) return;
 
-    showToast(fieldKey === 'totp' ? 'Copied 2FA code' : `Copied ${fieldKey}`);
+    showToast(COPY_MESSAGES[fieldKey] || `Copied ${fieldKey}`);
+    const isOpen = currentState === State.DETAIL && currentItem?.id === id;
 
     // A login form asks for the 2FA code right after the password, so have it
     // selected when Bitty opens again.
-    if (fieldKey === 'password' && currentState === State.DETAIL && currentItem?.id === id && currentItem.hasTotp) {
-        passwordRevealed = false;
+    if (fieldKey === 'password' && isOpen && currentItem.hasTotp) {
+        revealedField = null;
         selectRow((row) => row.key === 'totp');
+    }
+
+    // The same for a payment form: number, expiry date, security code.
+    const nextCardField = { number: 'expiry', expiry: 'code' }[fieldKey];
+    if (nextCardField && isOpen) {
+        revealedField = null;
+        selectRow((row) => row.key === nextCardField);
     }
 }
 
 function handleTotpShortcut() {
     const item = getTotpItem();
-    if (!item) return;
+    if (item?.type !== 'login') return;
 
     if (item.hasTotp) {
         copyField(item.id, 'totp');
@@ -1045,11 +1066,25 @@ function handleListKeyboard(e) {
     }
 }
 
+// A long note does not fit in the window: scroll to its end before moving on.
+function scrollWithinRow(direction) {
+    const row = detailFields.children[selectedFieldIndex]?.getBoundingClientRect();
+    const panel = detailPanel.getBoundingClientRect();
+    if (!row) return false;
+
+    const hidden = direction > 0 ? row.bottom - panel.bottom : panel.top - row.top;
+    if (hidden <= 1) return false;
+
+    detailPanel.scrollBy({ top: direction * Math.min(hidden, 80) });
+    return true;
+}
+
 function handleDetailKeyboard(e) {
     const fields = getDetailRows(currentItem);
 
     if (e.key === 'ArrowDown') {
         e.preventDefault();
+        if (scrollWithinRow(1)) return;
         if (selectedFieldIndex < fields.length - 1) {
             selectedFieldIndex++;
             renderDetailFields(currentItem);
@@ -1059,6 +1094,7 @@ function handleDetailKeyboard(e) {
 
     if (e.key === 'ArrowUp') {
         e.preventDefault();
+        if (scrollWithinRow(-1)) return;
         if (selectedFieldIndex > 0) {
             selectedFieldIndex--;
             renderDetailFields(currentItem);
@@ -1085,7 +1121,7 @@ function handleDetailKeyboard(e) {
         e.preventDefault();
         const field = fields[selectedFieldIndex];
         if (field && field.masked) {
-            passwordRevealed = !passwordRevealed;
+            revealedField = revealedField === field.key ? null : field.key;
             renderDetailFields(currentItem);
         }
         return;
@@ -1436,8 +1472,8 @@ window.bitty.onSyncComplete(async () => {
 });
 
 window.bitty.onHide(() => {
-    if (!passwordRevealed) return;
-    passwordRevealed = false;
+    if (!revealedField) return;
+    revealedField = null;
     if (currentState === State.DETAIL && currentItem) renderDetailFields(currentItem);
 });
 

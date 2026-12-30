@@ -8,7 +8,9 @@ const settings = require('./settings');
 const vaultCache = require('./vaultCache');
 const totpScan = require('./totpScan');
 
-const ALLOWED_COPY_FIELDS = new Set(['username', 'password', 'totp', 'uri', 'notes']);
+const ALLOWED_COPY_FIELDS = new Set([
+    'username', 'password', 'totp', 'uri', 'notes', 'cardholder', 'number', 'expiry', 'code',
+]);
 
 const autoLauncher = new AutoLaunch({
     name: 'Bitty',
