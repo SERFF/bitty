@@ -607,10 +607,24 @@ function registerIpcHandlers() {
             console.log('[Bitty] Creating item...');
             await backgroundTask;
             await bitwarden.createItem(data);
+            if (data.withTotp === true && data.clearClipboard === true) clipboard.clear();
             console.log('[Bitty] Item created');
             return { success: true };
         } catch (error) {
             console.error('[Bitty] Create failed:', error.message);
+            return { success: false, error: error.message };
+        }
+    });
+
+    ipcMain.handle('vault:update', async (_event, id, changes) => {
+        try {
+            if (typeof id !== 'string' || !changes || typeof changes !== 'object') return { success: false, error: 'Invalid item data' };
+            resetAutoLockTimer();
+            await backgroundTask;
+            await bitwarden.updateLogin(id, changes);
+            return { success: true };
+        } catch (error) {
+            console.error('[Bitty] Saving the changes failed:', error.message);
             return { success: false, error: error.message };
         }
     });

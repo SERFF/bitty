@@ -22,7 +22,7 @@ async function readStdin() {
 }
 
 async function main() {
-    const [command, object, attachmentId] = process.argv.slice(2);
+    const [command, object, objectId] = process.argv.slice(2);
     const option = (name) => process.argv[process.argv.indexOf(name) + 1];
     fs.appendFileSync(file('calls.log'), `${command}\n`);
 
@@ -59,9 +59,17 @@ async function main() {
             console.log(JSON.stringify(readItems()));
             return;
         case 'get':
-            if (object !== 'attachment') fail('Not supported by the fake');
-            fs.writeFileSync(option('--output'), `content of ${attachmentId}`);
+            if (object === 'item') {
+                console.log(JSON.stringify(readItems().find(({ id }) => id === objectId)));
+                return;
+            }
+            fs.writeFileSync(option('--output'), `content of ${objectId}`);
             return;
+        case 'edit': {
+            const item = JSON.parse(Buffer.from(await readStdin(), 'base64').toString());
+            fs.writeFileSync(file('items.json'), JSON.stringify(readItems().map((old) => (old.id === item.id ? item : old))));
+            return;
+        }
         case 'create': {
             if (object === 'attachment') {
                 const items = readItems();

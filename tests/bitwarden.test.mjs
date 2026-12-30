@@ -337,6 +337,53 @@ describe('bitwarden', () => {
         });
     });
 
+    describe('updateLogin', () => {
+        const raw = {
+            id: '1', type: 1, name: 'Site', notes: null, fields: [{ name: 'pin', value: '1' }],
+            login: {
+                username: 'user', password: 'old', totp: SECRET, fido2Credentials: [{ credentialId: 'x' }],
+                uris: [{ match: 3, uri: 'https://a.test' }, { match: null, uri: 'https://b.test' }],
+            },
+        };
+
+        async function update(changes) {
+            const calls = mockVault(raw);
+            await bitwarden.unlock('pw');
+            await bitwarden.listItems();
+            const error = await bitwarden.updateLogin('1', changes).then(() => null, (e) => e);
+            await bitwarden.lock();
+            const edit = calls.find(({ args }) => args[0] === 'edit');
+            return { error, edit, saved: edit && JSON.parse(Buffer.from(edit.input, 'base64').toString()) };
+        }
+
+        it('changes only the given fields and keeps what Bitty does not show', async () => {
+            const { error, edit, saved } = await update({ password: { from: 'old', to: 'new' }, uri: { from: 'https://a.test', to: 'https://c.test' } });
+            expect(error).toBe(null);
+            expect(edit.args).toEqual(['edit', 'item', '1']);
+            expect(saved).toEqual({
+                ...raw,
+                login: { ...raw.login, password: 'new', uris: [{ match: 3, uri: 'https://c.test' }, raw.login.uris[1]] },
+            });
+        });
+
+        it('removes only the first URL when it is emptied', async () => {
+            const { saved } = await update({ uri: { from: 'https://a.test', to: '' } });
+            expect(saved.login.uris).toEqual([raw.login.uris[1]]);
+        });
+
+        it('does not overwrite a change from another device', async () => {
+            const { error, edit } = await update({ password: { from: 'older', to: 'new' } });
+            expect(error.message).toContain('password was changed on another device');
+            expect(edit).toBeUndefined();
+        });
+
+        it('refuses fields that are not editable', async () => {
+            const { error, edit } = await update({ totp: { from: SECRET, to: '' } });
+            expect(error.message).toBe('Invalid field');
+            expect(edit).toBeUndefined();
+        });
+    });
+
     describe('notes and cards', () => {
         const card = {
             id: 'c', type: 3, name: 'Bank',

@@ -42,7 +42,7 @@
             <path d="M12 5v14M5 12h14" />
           </svg>
         </span>
-        <h2 class="add-title">New Login</h2>
+        <h2 id="add-title" class="add-title">New Login</h2>
       </div>
 
       <div class="add-form">
@@ -64,6 +64,13 @@
             <span class="generate-hint"><kbd>⌃G</kbd> generate</span>
           </div>
         </div>
+        <div id="add-totp" class="form-field">
+          <span class="form-label">2FA code</span>
+          <div class="totp-row">
+            <span id="add-totp-value" class="totp-value"></span>
+            <span id="add-totp-hint" class="generate-hint"><kbd>⌃T</kbd> <span id="add-totp-action"></span></span>
+          </div>
+        </div>
         <div class="form-field">
           <label class="form-label" for="add-uri">URL</label>
           <input type="text" id="add-uri" class="form-input" placeholder="e.g. https://github.com" autocomplete="off"
@@ -71,8 +78,8 @@
         </div>
         <div class="form-field">
           <label class="form-label" for="add-notes">Notes</label>
-          <input type="text" id="add-notes" class="form-input" placeholder="Optional notes" autocomplete="off"
-            spellcheck="false">
+          <textarea id="add-notes" class="form-input" placeholder="Optional notes" autocomplete="off"
+            spellcheck="false"></textarea>
         </div>
       </div>
 
@@ -302,6 +309,7 @@
               </svg>
             </span>
             <span id="detail-title" class="detail-title"></span>
+            <span id="detail-edit" class="detail-edit hidden"><kbd>⌃E</kbd> edit</span>
           </div>
           <div id="detail-fields" class="detail-fields"></div>
         </div>

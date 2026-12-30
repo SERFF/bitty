@@ -22,6 +22,9 @@ let currentItem = null;
 let revealedField = null;
 let pendingEmail = '';
 let pendingPassword = '';
+// The login in the form with the values it started with, or null for a new one.
+let editedLogin = null;
+let isFormBusy = false;
 let isTransitioning = false;
 let isLoginMode = false;
 let isSigningIn = false;
@@ -51,6 +54,11 @@ const addUsername = document.getElementById('add-username');
 const addPassword = document.getElementById('add-password');
 const addUri = document.getElementById('add-uri');
 const addNotes = document.getElementById('add-notes');
+const addTitle = document.getElementById('add-title');
+const addTotp = document.getElementById('add-totp');
+const addTotpValue = document.getElementById('add-totp-value');
+const addTotpAction = document.getElementById('add-totp-action');
+const detailEdit = document.getElementById('detail-edit');
 const addFormInputs = () => [addName, addUsername, addPassword, addUri, addNotes];
 
 const settingsView = document.getElementById('settings-view');
@@ -88,6 +96,9 @@ const FIELDS = [
     { key: 'cardholder', label: 'Cardholder' },
     { key: 'notes', label: 'Notes' },
 ];
+
+// Stands in for the id of the login that the form is about to create.
+const NEW_ITEM_ID = 'new';
 
 const COPY_MESSAGES = {
     totp: 'Copied 2FA code',
@@ -129,6 +140,7 @@ function clearVaultData() {
     detailTitle.textContent = '';
     detailFields.innerHTML = '';
     addFormInputs().forEach((input) => { input.value = ''; });
+    editedLogin = null;
 }
 
 function isWaitingForCode() {
@@ -164,13 +176,7 @@ function switchState(newState, options = {}) {
     }
 
     if (newState === State.ADD) {
-        addFormInputs().forEach((input) => {
-            input.value = '';
-            input.disabled = false;
-        });
-        addStatus.textContent = '';
-        addStatus.className = 'add-status';
-        addName.focus();
+        openForm(options.edit || null);
     }
 
     if (newState === State.UNLOCK) {
@@ -241,6 +247,7 @@ let busy = null;
 function getTotpItem() {
     if (currentState === State.DETAIL) return currentItem;
     if (currentState === State.LIST) return items[selectedIndex] || null;
+    if (currentState === State.ADD && !editedLogin) return { id: NEW_ITEM_ID };
     return null;
 }
 
@@ -404,14 +411,20 @@ function scrollToSelected() {
     }
 }
 
+function showDetail(item) {
+    currentItem = item;
+    detailTitle.textContent = item.name;
+    detailEdit.classList.toggle('hidden', item.type !== 'login');
+    switchState(State.DETAIL);
+    renderDetailFields(item);
+}
+
 function openDetail(item) {
     discardPendingTotp();
     currentItem = item;
     selectedFieldIndex = 0;
     revealedField = null;
-    detailTitle.textContent = item.name;
-    switchState(State.DETAIL);
-    renderDetailFields(item);
+    showDetail(item);
 }
 
 // Every row of the detail panel, in the order the arrow keys walk them.
@@ -646,9 +659,7 @@ async function reloadItems() {
     if (currentState !== State.DETAIL) return;
 
     if (item) {
-        currentItem = item;
-        detailTitle.textContent = item.name;
-        renderDetailFields(item);
+        showDetail(item);
     } else {
         switchState(State.LIST);
         renderResults();
@@ -921,6 +932,7 @@ document.addEventListener('keydown', (e) => {
 
     if (e.ctrlKey && e.key === 'n') {
         e.preventDefault();
+        discardPendingTotp();
         switchState(State.ADD);
         return;
     }
@@ -936,6 +948,12 @@ document.addEventListener('keydown', (e) => {
         return;
     }
 
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'e') {
+        e.preventDefault();
+        editLogin(currentState === State.LIST ? items[selectedIndex] : currentItem);
+        return;
+    }
+
     if (currentState === State.LIST) {
         handleListKeyboard(e);
     } else if (currentState === State.DETAIL) {
@@ -946,8 +964,13 @@ document.addEventListener('keydown', (e) => {
 function handleAddKeyboard(e) {
     if (e.key === 'Escape') {
         e.preventDefault();
-        switchState(State.LIST);
-        performSearch(searchInput.value);
+        if (!isFormBusy) closeForm();
+        return;
+    }
+
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 't') {
+        e.preventDefault();
+        if (!editedLogin) scanFormTotp();
         return;
     }
 
@@ -964,44 +987,164 @@ function handleAddKeyboard(e) {
     }
 }
 
-async function handleSaveItem() {
-    const name = addName.value.trim();
 
-    if (!name) {
-        addStatus.textContent = 'Name is required';
-        addStatus.className = 'add-status error';
+function editLogin(item) {
+    if (item?.type !== 'login' || busy) return;
+    if (currentState === State.LIST) openDetail(item);
+    discardPendingTotp();
+    switchState(State.ADD, { edit: item });
+}
+
+detailEdit.addEventListener('click', () => editLogin(currentItem));
+
+const FORM_FIELDS = { name: addName, username: addUsername, password: addPassword, uri: addUri, notes: addNotes };
+
+function openForm(item) {
+    Object.entries(FORM_FIELDS).forEach(([field, input]) => {
+        input.value = item?.[field] || '';
+        input.disabled = false;
+    });
+    // An input can change a value, for example its line breaks. Compare with
+    // what it shows, or an untouched field would count as changed.
+    editedLogin = item && { item, shown: readForm() };
+
+    addTitle.textContent = item ? 'Edit Login' : 'New Login';
+    addPassword.type = item ? 'password' : 'text';
+    addTotp.classList.toggle('hidden', Boolean(item));
+    showFormStatus('');
+    renderFormTotp();
+    addName.focus();
+}
+
+function readForm() {
+    return Object.fromEntries(Object.entries(FORM_FIELDS).map(([field, input]) => [field, input.value]));
+}
+
+function cleanValue(field, value) {
+    return field === 'password' ? value : value.trim();
+}
+
+function closeForm() {
+    const item = editedLogin?.item;
+    discardPendingTotp();
+    skipClipboard = false;
+    editedLogin = null;
+
+    if (item) {
+        showDetail(item);
+        reloadItems();
+    } else {
+        switchState(State.LIST);
+        performSearch(searchInput.value);
+    }
+}
+
+function showFormStatus(message, isError = false) {
+    addStatus.textContent = message;
+    addStatus.className = `add-status${isError ? ' error' : ''}`;
+}
+
+// The saved password of an existing login is readable only while you edit it.
+addPassword.addEventListener('focus', () => { addPassword.type = 'text'; });
+addPassword.addEventListener('blur', () => {
+    if (editedLogin) addPassword.type = 'password';
+});
+
+function renderFormTotp() {
+    const isPending = pendingTotp?.id === NEW_ITEM_ID;
+    addTotpValue.replaceChildren(isPending ? createTotpElement(NEW_ITEM_ID) : 'None');
+    addTotpAction.textContent = isPending ? 'scan again' : 'scan QR code or use copied key';
+    refreshTotp();
+}
+
+async function scanFormTotp() {
+    if (isFormBusy) return;
+    isFormBusy = true;
+
+    const focused = document.activeElement;
+    // Scanning again means the first result was not the right one.
+    discardPendingTotp();
+    renderFormTotp();
+    showFormStatus('Looking for a 2FA code…');
+
+    const result = await window.bitty.scanTotp(NEW_ITEM_ID, skipClipboard)
+        .catch((error) => ({ success: false, error: error.message }));
+    isFormBusy = false;
+    skipClipboard = false;
+
+    // Locked in the meantime.
+    if (currentState !== State.ADD) {
+        window.bitty.cancelTotp();
+        return;
+    }
+
+    if (result.success) pendingTotp = { id: NEW_ITEM_ID, fromClipboard: result.fromClipboard };
+    showFormStatus(result.success ? '' : result.error, !result.success);
+    renderFormTotp();
+    if (addView.contains(focused)) focused.focus();
+}
+
+document.getElementById('add-totp-hint').addEventListener('click', scanFormTotp);
+
+function getChanges() {
+    const { item, shown } = editedLogin;
+    const changes = {};
+
+    for (const [field, value] of Object.entries(readForm())) {
+        if (value !== shown[field]) changes[field] = { from: item[field], to: cleanValue(field, value) };
+    }
+    return changes;
+}
+
+function createLogin() {
+    const values = Object.entries(readForm()).map(([field, value]) => [field, cleanValue(field, value)]);
+    const withTotp = pendingTotp?.id === NEW_ITEM_ID;
+
+    return window.bitty.createItem({
+        ...Object.fromEntries(values),
+        withTotp,
+        clearClipboard: withTotp && pendingTotp.fromClipboard,
+    });
+}
+
+async function handleSaveItem() {
+    if (isFormBusy) return;
+
+    if (!addName.value.trim()) {
+        showFormStatus('Name is required', true);
         addName.focus();
         return;
     }
 
-    addFormInputs().forEach((input) => { input.disabled = true; });
-    addStatus.textContent = 'Saving…';
-    addStatus.className = 'add-status';
-
-    try {
-        const result = await window.bitty.createItem({
-            name,
-            username: addUsername.value.trim(),
-            password: addPassword.value,
-            uri: addUri.value.trim(),
-            notes: addNotes.value.trim(),
-        });
-
-        if (!result.success) {
-            addStatus.textContent = result.error || 'Failed to save';
-            addStatus.className = 'add-status error';
-            addFormInputs().forEach((input) => { input.disabled = false; });
-            return;
-        }
-
-        switchState(State.LIST);
-        await performSearch('');
-        showToast('Item created');
-    } catch (err) {
-        addStatus.textContent = err.message || 'Failed to save';
-        addStatus.className = 'add-status error';
-        addFormInputs().forEach((input) => { input.disabled = false; });
+    const item = editedLogin?.item;
+    const changes = item && getChanges();
+    if (item && Object.keys(changes).length === 0) {
+        closeForm();
+        return;
     }
+
+    isFormBusy = true;
+    addFormInputs().forEach((input) => { input.disabled = true; });
+    showFormStatus('Saving…');
+
+    const result = await (item ? window.bitty.updateItem(item.id, changes) : createLogin())
+        .catch((error) => ({ success: false, error: error.message }));
+    isFormBusy = false;
+
+    // Locked in the meantime.
+    if (currentState !== State.ADD) return;
+
+    if (!result.success) {
+        showFormStatus(result.error || 'Failed to save', true);
+        addFormInputs().forEach((input) => { input.disabled = false; });
+        addName.focus();
+        return;
+    }
+
+    pendingTotp = null;
+    if (!item) searchInput.value = '';
+    closeForm();
+    showToast(item ? 'Changes saved' : 'Item created');
 }
 let generatingPassword = false;
 
