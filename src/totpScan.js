@@ -2,7 +2,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { execFile } = require('child_process');
-const { clipboard, nativeImage, systemPreferences } = require('electron');
+const { clipboard, desktopCapturer, nativeImage, systemPreferences } = require('electron');
 const jsQR = require('jsqr');
 const totp = require('./totp');
 
@@ -70,8 +70,19 @@ async function findOnClipboard() {
     return totp.looksLikeKey(text) ? text.trim() : null;
 }
 
-// Lets the user drag a rectangle around the QR code. On macOS a missing Screen
-// Recording permission gives a picture without any windows.
+// macOS only lists Bitty under Screen Recording after it asks for a picture
+// itself; the screencapture tool does not make that happen.
+function requireScreenAccess() {
+    if (process.platform !== 'darwin' || systemPreferences.getMediaAccessStatus('screen') === 'granted') return;
+
+    // Not awaited: this can stay pending until the user answers macOS.
+    desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 1, height: 1 } })
+        .catch((error) => console.log('[Bitty] No screen access yet:', error.message));
+
+    throw new Error('Allow Bitty under System Settings → Privacy & Security → Screen Recording and reopen Bitty. Or copy the setup key of the website and press ⌃T.');
+}
+
+// Lets the user drag a rectangle around the QR code.
 async function readScreen() {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bitty-'));
     const file = path.join(dir, 'qr.png');
@@ -81,21 +92,17 @@ async function readScreen() {
             execFile('/usr/sbin/screencapture', ['-i', '-x', file], () => resolve());
         });
 
-        const allowed = systemPreferences.getMediaAccessStatus?.('screen') === 'granted';
         const captured = fs.existsSync(file);
         const text = captured ? decodeQr(fs.readFileSync(file)) : null;
 
-        console.log(`[Bitty] QR scan: captured=${captured} found=${Boolean(text)} allowed=${allowed}`);
+        console.log(`[Bitty] QR scan: captured=${captured} found=${Boolean(text)}`);
 
         if (text) return checkQrText(text);
-        if (captured && allowed) throw new Error('No QR code found. Select the whole code.');
-        if (captured) {
-            throw new Error('Bitty cannot see your screen. Allow it under System Settings → Privacy & Security → Screen Recording and reopen Bitty, or copy the setup key and press ⌃T.');
-        }
+        if (captured) throw new Error('No QR code found. Select the whole code.');
         throw new Error('Nothing selected. Open the 2FA setup page of the website, press ⌃T and drag a box around the QR code. You can also copy the setup key first.');
     } finally {
         fs.rmSync(dir, { recursive: true, force: true });
     }
 }
 
-module.exports = { readClipboard, readScreen, decodeQr, checkQrText };
+module.exports = { readClipboard, requireScreenAccess, readScreen, decodeQr, checkQrText };
