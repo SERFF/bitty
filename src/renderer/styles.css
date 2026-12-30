@@ -514,6 +514,10 @@ body {
   display: inline-block;
 }
 
+.status-dot.offline {
+  background: var(--danger);
+}
+
 .status-dot.syncing {
   background: var(--accent);
   animation: pulse 1.2s ease-in-out infinite;

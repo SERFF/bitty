@@ -126,14 +126,19 @@ function resetAutoLockTimer() {
     const ms = getAutoLockMs();
     if (ms <= 0) return;
 
-    autoLockTimer = setTimeout(async () => {
-        try {
-            await bitwarden.lock();
-            if (mainWindow) {
-                mainWindow.webContents.send('window:show');
-            }
-        } catch (_) { }
-    }, ms);
+    autoLockTimer = setTimeout(lockVault, ms);
+}
+
+async function lockVault() {
+    if (autoLockTimer) clearTimeout(autoLockTimer);
+
+    try {
+        await bitwarden.lock();
+    } catch (error) {
+        // Bitty itself is locked already; only the CLI call failed.
+        console.error('[Bitty] Locking the CLI failed:', error.message);
+    }
+    mainWindow?.webContents.send('window:show');
 }
 
 async function showWindow() {
@@ -167,14 +172,7 @@ function hideWindow() {
     mainWindow.hide();
 
     if (settings.get('lockOnClose')) {
-        if (autoLockTimer) clearTimeout(autoLockTimer);
-        bitwarden.lock()
-            .then(() => {
-                if (mainWindow) {
-                    mainWindow.webContents.send('window:show');
-                }
-            })
-            .catch(() => { });
+        lockVault();
     }
 }
 
@@ -231,10 +229,8 @@ async function updateTrayMenu() {
         },
         {
             label: 'Sync Vault',
-            click: async () => {
-                try {
-                    await bitwarden.sync();
-                } catch (_) { }
+            click: () => {
+                if (bitwarden.isUnlocked()) backgroundSync();
             },
         },
         { type: 'separator' },
@@ -245,11 +241,7 @@ async function updateTrayMenu() {
         { type: 'separator' },
         {
             label: 'Lock Vault',
-            click: async () => {
-                try {
-                    await bitwarden.lock();
-                } catch (_) { }
-            },
+            click: () => lockVault(),
         },
         { type: 'separator' },
         {
@@ -286,58 +278,54 @@ let backgroundBusy = false;
 // The vault opens from the cache before the CLI is unlocked. Changes wait for this.
 let backgroundTask = Promise.resolve();
 
-function backgroundSync() {
-    if (backgroundBusy) return;
+function runInBackground(action) {
     backgroundBusy = true;
 
-    backgroundTask = (async () => {
-        try {
-            await bitwarden.sync();
-            bitwarden.clearCache();
-            await bitwarden.listItems();
-            console.log('[Bitty] Background sync complete');
+    const task = action().finally(() => {
+        // Locking and unlocking again can start a new task before this one ends.
+        if (backgroundTask === task) backgroundBusy = false;
+    });
+    backgroundTask = task;
+}
 
-            if (mainWindow) {
-                mainWindow.webContents.send('vault:syncComplete');
-            }
-        } catch (error) {
-            console.error('[Bitty] Background sync failed:', error.message);
-        } finally {
-            backgroundBusy = false;
-        }
-    })();
+// Without a connection the vault stays open with the items that are there.
+async function syncAndRefresh() {
+    try {
+        await bitwarden.sync();
+        await bitwarden.refreshItems();
+        console.log('[Bitty] Background sync complete');
+        mainWindow?.webContents.send('vault:syncComplete');
+    } catch (error) {
+        if (!bitwarden.isUnlocked()) return;
+        console.error('[Bitty] Background sync failed:', error.message);
+        mainWindow?.webContents.send('vault:syncFailed');
+    }
+}
+
+function backgroundSync() {
+    if (backgroundBusy) return;
+    runInBackground(syncAndRefresh);
 }
 
 function backgroundUnlockAndSync(password) {
-    backgroundBusy = true;
-
-    backgroundTask = (async () => {
+    runInBackground(async () => {
         try {
             console.log('[Bitty] Background unlock starting...');
             await bitwarden.unlock(password);
             console.log('[Bitty] Background unlock successful, syncing...');
-            vaultCache.setEncryptionKey(password);
-            vaultCache.savePasswordHash(password);
-            await bitwarden.sync();
-            bitwarden.clearCache();
-            await bitwarden.listItems();
-            console.log('[Bitty] Background unlock + sync complete');
-
-            if (mainWindow) {
-                mainWindow.webContents.send('vault:syncComplete');
-            }
         } catch (error) {
-            console.error('[Bitty] Background unlock failed:', error.message);
-            vaultCache.clearEncryptionKey();
-            vaultCache.clearPasswordHash();
+            // Locked on purpose, and maybe already opened again.
+            if (error instanceof bitwarden.VaultLockedError) return;
 
-            if (mainWindow) {
-                mainWindow.webContents.send('vault:unlockFailed');
-            }
-        } finally {
-            backgroundBusy = false;
+            console.error('[Bitty] Background unlock failed:', error.message);
+            bitwarden.closeVault();
+            vaultCache.clearPasswordHash();
+            mainWindow?.webContents.send('vault:unlockFailed');
+            return;
         }
-    })();
+
+        await syncAndRefresh();
+    });
 }
 
 function registerIpcHandlers() {
@@ -506,7 +494,8 @@ function registerIpcHandlers() {
             return { success: true };
         } catch (error) {
             console.error('[Bitty] Unlock failed:', error.message);
-            vaultCache.clearEncryptionKey();
+            // The cache may be open already, for example with an old password.
+            if (!(error instanceof bitwarden.VaultLockedError)) bitwarden.closeVault();
             return { success: false, error: error.message };
         }
     });
@@ -591,8 +580,7 @@ function registerIpcHandlers() {
         try {
             resetAutoLockTimer();
             await bitwarden.sync();
-            bitwarden.clearCache();
-            await bitwarden.listItems();
+            await bitwarden.refreshItems();
             return { success: true };
         } catch (error) {
             return { success: false, error: error.message };
@@ -603,9 +591,10 @@ function registerIpcHandlers() {
         try {
             if (!data || typeof data.name !== 'string') return { success: false, error: 'Invalid item data' };
             resetAutoLockTimer();
-            console.log('[Bitty] Creating item:', data.name);
+            console.log('[Bitty] Creating item...');
+            await backgroundTask;
             await bitwarden.createItem(data);
-            console.log('[Bitty] Item created and synced');
+            console.log('[Bitty] Item created');
             return { success: true };
         } catch (error) {
             console.error('[Bitty] Create failed:', error.message);
@@ -701,16 +690,8 @@ app.whenReady().then(() => {
     registerShortcut();
     registerIpcHandlers();
 
-    powerMonitor.on('lock-screen', async () => {
-        if (settings.get('lockOnScreenLock')) {
-            try {
-                if (autoLockTimer) clearTimeout(autoLockTimer);
-                await bitwarden.lock();
-                if (mainWindow) {
-                    mainWindow.webContents.send('window:show');
-                }
-            } catch (_) { }
-        }
+    powerMonitor.on('lock-screen', () => {
+        if (settings.get('lockOnScreenLock')) lockVault();
     });
 });
 
