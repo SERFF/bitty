@@ -71,7 +71,14 @@ async function main() {
             return;
         case 'edit': {
             const item = JSON.parse(Buffer.from(await readStdin(), 'base64').toString());
-            fs.writeFileSync(file('items.json'), JSON.stringify(readItems().map((old) => (old.id === item.id ? item : old))));
+            const items = readItems();
+            const index = items.findIndex(({ id }) => id === item.id);
+            if (items[index].revisionDate !== item.revisionDate) {
+                fail('The client copy of this cipher is out of date. Resync the client and try again.');
+            }
+            items[index] = { ...item, revisionDate: new Date().toISOString() };
+            fs.writeFileSync(file('items.json'), JSON.stringify(items));
+            console.log(JSON.stringify(items[index]));
             return;
         }
         case 'create': {
@@ -81,12 +88,14 @@ async function main() {
                 const fileName = path.basename(option('--file'));
                 item.attachments = [...(item.attachments || []), { id: `att-${fileName}`, fileName, sizeName: '1 KB' }];
                 fs.writeFileSync(file('items.json'), JSON.stringify(items));
+                console.log(JSON.stringify(item));
                 return;
             }
             const item = JSON.parse(Buffer.from(await readStdin(), 'base64').toString());
             const items = readItems();
             items.push({ ...item, id: `new-${items.length}` });
             fs.writeFileSync(file('items.json'), JSON.stringify(items));
+            console.log(JSON.stringify(items.at(-1)));
             return;
         }
     }

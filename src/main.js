@@ -302,9 +302,19 @@ function runInBackground(action) {
     backgroundTask = task;
 }
 
+let changeTask = Promise.resolve();
+
+// A sync that runs next to a change could bring the old version of the item back.
+function changeVault(action) {
+    const task = backgroundTask.then(action);
+    changeTask = task.catch(() => { });
+    return task;
+}
+
 // Without a connection the vault stays open with the items that are there.
 async function syncAndRefresh() {
     try {
+        await changeTask;
         await bitwarden.sync();
         await bitwarden.refreshItems();
         console.log('[Bitty] Background sync complete');
@@ -411,8 +421,7 @@ function registerIpcHandlers() {
         try {
             if (typeof id !== 'string') return { success: false, error: 'Invalid id' };
             resetAutoLockTimer();
-            await backgroundTask;
-            await bitwarden.savePendingTotp(id);
+            await changeVault(() => bitwarden.savePendingTotp(id));
             if (clearClipboard === true) clipboard.clear();
             return { success: true };
         } catch (error) {
@@ -453,8 +462,7 @@ function registerIpcHandlers() {
             });
             if (canceled || filePaths.length === 0) return { success: false, cancelled: true };
 
-            await backgroundTask;
-            await bitwarden.addAttachment(id, filePaths[0]);
+            await changeVault(() => bitwarden.addAttachment(id, filePaths[0]));
             return { success: true, fileName: path.basename(filePaths[0]) };
         } catch (error) {
             console.error('[Bitty] Adding the attachment failed:', error.message);
@@ -605,8 +613,7 @@ function registerIpcHandlers() {
             if (!data || typeof data.name !== 'string') return { success: false, error: 'Invalid item data' };
             resetAutoLockTimer();
             console.log('[Bitty] Creating item...');
-            await backgroundTask;
-            await bitwarden.createItem(data);
+            await changeVault(() => bitwarden.createItem(data));
             if (data.withTotp === true && data.clearClipboard === true) clipboard.clear();
             console.log('[Bitty] Item created');
             return { success: true };
@@ -620,9 +627,8 @@ function registerIpcHandlers() {
         try {
             if (typeof id !== 'string' || !changes || typeof changes !== 'object') return { success: false, error: 'Invalid item data' };
             resetAutoLockTimer();
-            await backgroundTask;
             const withTotp = totpOptions?.withTotp === true;
-            await bitwarden.updateLogin(id, changes, withTotp);
+            await changeVault(() => bitwarden.updateLogin(id, changes, withTotp));
             if (withTotp && totpOptions.clearClipboard === true) clipboard.clear();
             return { success: true };
         } catch (error) {
@@ -635,8 +641,7 @@ function registerIpcHandlers() {
         try {
             if (typeof id !== 'string') return { success: false, error: 'Invalid id' };
             resetAutoLockTimer();
-            await backgroundTask;
-            await bitwarden.deleteItem(id);
+            await changeVault(() => bitwarden.deleteItem(id));
             return { success: true };
         } catch (error) {
             console.error('[Bitty] Deleting the item failed:', error.message);

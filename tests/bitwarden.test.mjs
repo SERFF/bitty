@@ -30,8 +30,10 @@ function mockVault(rawItem) {
     childProcess.execFile.mockReset().mockImplementation((_path, args, _options, callback) => {
         const call = { args, input: undefined };
         calls.push(call);
-        const responses = { unlock: 'KEY', list: JSON.stringify([rawItem]), get: JSON.stringify(rawItem) };
-        queueMicrotask(() => callback(null, responses[args[0]] ?? '', ''));
+        const responses = { unlock: 'KEY', list: JSON.stringify([rawItem]) };
+        // Like the real CLI, `edit` and `create` print the saved item.
+        const printSaved = () => JSON.stringify({ id: 'new-1', ...JSON.parse(Buffer.from(call.input, 'base64').toString()) });
+        queueMicrotask(() => callback(null, call.input ? printSaved() : responses[args[0]] ?? '', ''));
         return { stdin: { on: () => { }, end: (input) => { call.input = input; } } };
     });
     return calls;
@@ -391,6 +393,7 @@ describe('bitwarden', () => {
             await bitwarden.listItems();
             bitwarden.previewTotp('1', SECRET);
             const calls = mockVault(raw);
+            await bitwarden.refreshItems();
             await expect(bitwarden.updateLogin('1', {}, true)).rejects.toThrow('2FA code was changed on another device');
             expect(calls.some(({ args }) => args[0] === 'edit')).toBe(false);
             await bitwarden.lock();
@@ -403,6 +406,62 @@ describe('bitwarden', () => {
             await bitwarden.deleteItem('1');
             await bitwarden.lock();
             expect(calls.find(({ args }) => args[0] === 'delete').args).toEqual(['delete', 'item', '1']);
+        });
+
+        it('saves with one call and shows the result without loading the vault again', async () => {
+            const calls = mockVault(raw);
+            await bitwarden.unlock('pw');
+            await bitwarden.listItems();
+            calls.length = 0;
+
+            await bitwarden.updateLogin('1', { password: { from: 'old', to: 'new' } });
+            await bitwarden.updateLogin('1', { password: { from: 'new', to: 'newer' } });
+            expect(calls.map(({ args }) => args[0])).toEqual(['edit', 'edit']);
+            expect(bitwarden.getItemById('1').password).toBe('newer');
+
+            await bitwarden.createItem({ name: 'Another' });
+            expect(calls.map(({ args }) => args[0])).toEqual(['edit', 'edit', 'create']);
+            expect(bitwarden.searchItems('').map(({ name }) => name)).toEqual(['Another', 'Site']);
+            await bitwarden.lock();
+        });
+
+        it('loads the vault when the CLI does not print the saved item', async () => {
+            const calls = [];
+            childProcess.execFile.mockReset().mockImplementation((_path, args, _options, callback) => {
+                calls.push(args[0]);
+                queueMicrotask(() => callback(null, { unlock: 'KEY', list: JSON.stringify([raw]) }[args[0]] ?? 'Saved', ''));
+                return { stdin: { on: () => { }, end: () => { } } };
+            });
+            await bitwarden.unlock('pw');
+            await bitwarden.listItems();
+            await bitwarden.updateLogin('1', { password: { from: 'old', to: 'new' } });
+            expect(calls).toEqual(['unlock', 'list', 'edit', 'list']);
+            await bitwarden.lock();
+        });
+
+        it('does not put a saved item back when the vault locked meanwhile', async () => {
+            mockVault(raw);
+            await bitwarden.unlock('pw');
+            await bitwarden.listItems();
+            const saving = bitwarden.updateLogin('1', { password: { from: 'old', to: 'new' } });
+            bitwarden.closeVault();
+            await saving;
+            expect(bitwarden.searchItems('')).toEqual([]);
+        });
+
+        it('does not sync and retry after an ordinary error', async () => {
+            const calls = [];
+            childProcess.execFile.mockReset().mockImplementation((_path, args, _options, callback) => {
+                calls.push(args[0]);
+                queueMicrotask(() => callback(args[0] === 'edit' ? new Error('failed') : null, { unlock: 'KEY', list: JSON.stringify([raw]) }[args[0]] ?? '', 'request failed'));
+                return { stdin: { on: () => { }, end: () => { } } };
+            });
+            await bitwarden.unlock('pw');
+            await bitwarden.listItems();
+            await expect(bitwarden.updateLogin('1', { password: { from: 'old', to: 'new' } })).rejects.toThrow('request failed');
+            expect(calls).toEqual(['unlock', 'list', 'edit']);
+            expect(bitwarden.getItemById('1').password).toBe('old');
+            await bitwarden.lock();
         });
 
         it('refuses fields that are not editable', async () => {
